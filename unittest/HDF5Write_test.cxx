@@ -27,6 +27,7 @@
 #include "opmonlib/TestOpMonManager.hpp"
 #include "opmonlib/Utils.hpp"
 #include "daqdatafilelibs/BackendFactory.hpp"
+#include "daqdatafilelibs/SourceIDGeoIDMapUtils.hpp"
 
 #define BOOST_TEST_MODULE HDF5Write_test // NOLINT
 
@@ -290,7 +291,7 @@ BOOST_AUTO_TEST_CASE(GeoIDMapStoredInFile)
     CfgFixture cfg(session_name);
     auto geo_id_map = dunedaq::appmodel::ConfigurationHelper(cfg.cfgMgr->get_session()).get_source_id_geo_id_map();
     BOOST_REQUIRE(!geo_id_map.empty());
-    BOOST_REQUIRE(geo_id_map.to_encoded() ==
+    BOOST_REQUIRE(dunedaq::daqdatafilelibs::geo_id_map_to_encoded(geo_id_map) ==
                   dunedaq::hdf5libs::HDF5SourceIDHandler::make_source_id_geo_id_map(*cfg.cfgMgr->get_session()));
   }
 
@@ -311,7 +312,7 @@ BOOST_AUTO_TEST_CASE(GeoIDMapStoredInFile)
 
   std::vector<std::string> file_list = get_files_matching_pattern(file_path, delete_pattern);
   BOOST_REQUIRE_EQUAL(file_list.size(), 1);
-  auto reader = dunedaq::rawdatafilelibs::open_raw_data_file(file_list[0]);
+  auto reader = dunedaq::daqdatafilelibs::open_raw_data_file(file_list[0]);
   BOOST_REQUIRE(reader->get_geo_id_map() == session_map);
   reader->close();
 
