@@ -54,6 +54,7 @@ DataWriterModule::DataWriterModule(const std::string& name)
 {
   register_command("conf", &DataWriterModule::do_conf);
   register_command("start", &DataWriterModule::do_start);
+  register_command("drain_dataflow", &DataWriterModule::do_drain);
   register_command("stop", &DataWriterModule::do_stop);
   register_command("scrap", &DataWriterModule::do_scrap);
 }
@@ -113,6 +114,7 @@ DataWriterModule::generate_opmon_data()
   //   dwi.bytes_output = m_bytes_output_tot.load();  MR: byte writing to be delegated to DataStorage
   //   dwi.new_bytes_output = m_bytes_output.exchange(0);
   dwi.set_writing_time_us(m_writing_us.exchange(0));
+  dwi.set_max_writing_time_us(m_max_writing_us.exchange(0));
 
   publish(std::move(dwi));
 }
@@ -188,6 +190,7 @@ DataWriterModule::do_start(const CommandData_t& payload)
   m_bytes_output = 0;
   m_bytes_output_tot = 0;
 
+  m_draining.store(false);
   m_running.store(true);
 
   m_thread.start_working_thread(get_name());
@@ -196,6 +199,15 @@ DataWriterModule::do_start(const CommandData_t& payload)
 
   TLOG() << get_name() << " successfully started for run number " << m_run_number;
   TLOG_DEBUG(TLVL_ENTER_EXIT_METHODS) << get_name() << ": Exiting do_start() method";
+}
+
+void
+DataWriterModule::do_drain(const CommandData_t& /*args*/)
+{
+  TLOG_DEBUG(TLVL_ENTER_EXIT_METHODS) << get_name() << ": Entering do_drain() method";
+  m_draining.store(true);
+  TLOG() << get_name() << " successfully set drain flag for run number " << m_run_number;
+  TLOG_DEBUG(TLVL_ENTER_EXIT_METHODS) << get_name() << ": Exiting do_drain() method";
 }
 
 void
@@ -278,7 +290,7 @@ DataWriterModule::receive_trigger_record(std::unique_ptr<daqdataformats::Trigger
           m_bytes_output += trigger_record_ptr->get_total_size_bytes();
           m_bytes_output_tot += trigger_record_ptr->get_total_size_bytes();
         } catch (const RetryableDataStoreProblem& excpt) {
-          should_retry = true;
+          should_retry = !m_draining.load();
           ers::error(DataWritingProblem(ERS_HERE,
                                         get_name(),
                                         trigger_record_ptr->get_header_ref().get_trigger_number(),
@@ -303,6 +315,8 @@ DataWriterModule::receive_trigger_record(std::unique_ptr<daqdataformats::Trigger
       std::chrono::steady_clock::time_point end_time = std::chrono::steady_clock::now();
       auto writing_time = std::chrono::duration_cast<std::chrono::microseconds>(end_time - start_time);
       m_writing_us += writing_time.count();
+      m_max_writing_us =
+        std::max(m_max_writing_us.load(), static_cast<uint64_t>(writing_time.count())); // NOLINT(build/unsigned)
     } //  if m_data_storage_is_enabled
   }
 
