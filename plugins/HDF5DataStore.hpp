@@ -17,7 +17,7 @@
 
 #include "appmodel/DataStoreConf.hpp"
 #include "hdf5libs/HDF5RawDataFile.hpp"
-#include "rawdatafilelibs/FileMetadata.hpp"
+#include "daqdatafilelibs/FileMetadata.hpp"
 
 #include <memory>
 #include <string>
@@ -48,11 +48,11 @@ private:
 inline void
 HDF5DataStore::open_new_file(const std::string& unique_filename)
 {
-  rawdatafilelibs::FileMetadata metadata;
+  daqdatafilelibs::FileMetadata metadata;
   metadata.run_number = get_run_number();
   metadata.file_index = get_file_index();
   metadata.application_name = get_application_name();
-  metadata.record_type = rawdatafilelibs::string_to_record_type(m_file_layout_parameters.record_name_prefix);
+  metadata.record_type = daqdatafilelibs::string_to_record_type(m_file_layout_parameters.record_name_prefix);
   metadata.creation_timestamp_ms = get_file_creation_timestamp_ms();
   metadata.operational_environment = get_operational_environment();
   metadata.offline_data_stream = get_offline_data_stream();
