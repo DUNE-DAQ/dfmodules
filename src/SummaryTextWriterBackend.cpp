@@ -16,11 +16,11 @@ namespace dunedaq::dfmodules {
 
 void
 SummaryTextWriterBackend::open(const std::string& path,
-                               const rawdatafilelibs::FileMetadata& metadata,
+                               const daqdatafilelibs::FileMetadata& metadata,
                                const daqdataformats::SourceIDGeoIDMap& /*geo_id_map*/)
 {
   m_file_name = path;
-  m_record_name = rawdatafilelibs::record_type_to_string(metadata.record_type);
+  m_record_name = daqdatafilelibs::record_type_to_string(metadata.record_type);
   if (std::filesystem::exists(path)) {
     throw CantOpenFile(ERS_HERE, m_file_name);
   }
@@ -37,16 +37,16 @@ SummaryTextWriterBackend::record_exists(const daqdataformats::RecordID& record_i
 }
 
 void
-SummaryTextWriterBackend::write_record(const daqdataformats::RecordIndex& index,
-                                       const rawdatafilelibs::BlobView& /*header*/,
-                                       const std::vector<rawdatafilelibs::BlobView>& /*fragments*/)
+SummaryTextWriterBackend::write_record(const daqdatafilelibs::RecordIndex& index,
+                                       const daqdatafilelibs::BlobView& /*header*/,
+                                       const std::vector<daqdatafilelibs::BlobView>& /*fragments*/)
 {
   write_line(m_record_name + " #" + std::to_string(index.get_record_id().number));
   m_written_records.insert(index.get_record_id());
 }
 
 void
-SummaryTextWriterBackend::close(const rawdatafilelibs::FileMetadata& /*final_metadata*/)
+SummaryTextWriterBackend::close(const daqdatafilelibs::FileMetadata& /*final_metadata*/)
 {
   if (!m_output_file.is_open()) {
     return;

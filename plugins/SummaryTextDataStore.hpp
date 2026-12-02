@@ -46,8 +46,8 @@ public:
 protected:
   std::string get_file_name_extension() const override { return "txt"; }
 
-  std::unique_ptr<rawdatafilelibs::WriterBackend> make_writer_backend(
-    rawdatafilelibs::RecordType /*record_type*/) override
+  std::unique_ptr<daqdatafilelibs::WriterBackend> make_writer_backend(
+    daqdatafilelibs::RecordType /*record_type*/) override
   {
     return std::make_unique<SummaryTextWriterBackend>();
   }
