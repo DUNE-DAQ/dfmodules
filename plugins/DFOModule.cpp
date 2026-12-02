@@ -42,8 +42,9 @@ enum
   TLVL_WORK_STEPS = 10,
   TLVL_TRIGDEC_RECEIVED = 21,
   TLVL_NOTIFY_TRIGGER = 22,
-  TLVL_DISPATCH_TO_TRB = 23,
-  TLVL_TDTOKEN_RECEIVED = 24
+  TLVL_NOTIFY_TRIGGER_VERBOSE = 23,
+  TLVL_DISPATCH_TO_TRB = 24,
+  TLVL_TDTOKEN_RECEIVED = 25
 };
 
 namespace dunedaq::dfmodules {
@@ -55,7 +56,8 @@ DFOModule::DFOModule(const std::string& name)
 {
   register_command("conf", &DFOModule::do_conf);
   register_command("start", &DFOModule::do_start);
-  register_command("drain_dataflow", &DFOModule::do_stop);
+  register_command("drain_dataflow", &DFOModule::do_drain);
+  register_command("stop", &DFOModule::do_stop);
   register_command("scrap", &DFOModule::do_scrap);
 }
 
@@ -170,14 +172,23 @@ DFOModule::do_start(const CommandData_t& payload)
 }
 
 void
-DFOModule::do_stop(const CommandData_t& /*args*/)
+DFOModule::do_drain(const CommandData_t& /*args*/)
 {
-  TLOG_DEBUG(TLVL_ENTER_EXIT_METHODS) << get_name() << ": Entering do_stop() method";
+  TLOG_DEBUG(TLVL_ENTER_EXIT_METHODS) << get_name() << ": Entering do_drain() method";
 
   m_running_status.store(false);
 
   auto iom = iomanager::IOManager::get();
   iom->remove_callback<dfmessages::TriggerDecision>(m_td_connection);
+
+  TLOG() << get_name() << " successfully signaled drain";
+  TLOG_DEBUG(TLVL_ENTER_EXIT_METHODS) << get_name() << ": Exiting do_drain() method";
+}
+
+void
+DFOModule::do_stop(const CommandData_t& /*args*/)
+{
+  TLOG_DEBUG(TLVL_ENTER_EXIT_METHODS) << get_name() << ": Entering do_stop() method";
 
   const int wait_steps = 20;
   auto step_timeout = m_stop_timeout / wait_steps;
@@ -191,6 +202,7 @@ DFOModule::do_stop(const CommandData_t& /*args*/)
 
   m_status_watchdog_thread->request_stop();
   m_status_watchdog_thread->join();
+  auto iom = iomanager::IOManager::get();
   iom->remove_callback<dfmessages::DataflowStatus>(m_status_connection);
 
   {
@@ -236,6 +248,7 @@ DFOModule::receive_trigger_decision(const dfmessages::TriggerDecision& decision)
     return;
   }
 
+  dfmessages::TriggerId trigger_id{ decision.run_number, decision.trigger_number };
   auto decision_received = std::chrono::steady_clock::now();
   ++m_received_decisions;
 
@@ -246,14 +259,16 @@ DFOModule::receive_trigger_decision(const dfmessages::TriggerDecision& decision)
 
   {
     std::lock_guard<std::mutex> lk(m_status_mutex);
-    if (m_assigned_trigger_decisions.find({ decision.run_number, decision.trigger_number }) !=
-        m_assigned_trigger_decisions.end()) {
-      if (m_assigned_trigger_decisions[{ decision.run_number, decision.trigger_number }]->decision.trigger_timestamp ==
+    // Don't update, in case this is a re-issued TD
+    if (!m_decision_received_times.count(trigger_id)) {
+      m_decision_received_times[trigger_id] = decision_received;
+    }
+    if (m_assigned_trigger_decisions.find(trigger_id) != m_assigned_trigger_decisions.end()) {
+      if (m_assigned_trigger_decisions[trigger_id]->decision.trigger_timestamp ==
           dfmessages::TypeDefaults::s_invalid_timestamp) {
         TLOG() << "Received trigger decision for in progress trigger_number " << decision.trigger_number
-               << " on connection "
-               << m_assigned_trigger_decisions[{ decision.run_number, decision.trigger_number }]->connection_name;
-        m_assigned_trigger_decisions[{ decision.run_number, decision.trigger_number }]->decision = decision;
+               << " on connection " << m_assigned_trigger_decisions[trigger_id]->connection_name;
+        m_assigned_trigger_decisions[trigger_id]->decision = decision;
       } else {
         ers::error(DuplicateTriggerDecision(ERS_HERE, get_name(), decision.trigger_number, m_run_number));
       }
@@ -330,6 +345,8 @@ DFOModule::generate_opmon_data()
   info.set_waiting_for_decision(m_waiting_for_decision.exchange(0));
   info.set_deciding_destination(m_deciding_destination.exchange(0));
   info.set_forwarding_decision(m_forwarding_decision.exchange(0));
+  info.set_request_send_time(m_request_send_time.exchange(0));
+  info.set_request_response_wait(m_request_response_wait.exchange(0));
   publish(std::move(info));
 
   std::lock_guard<std::mutex> guard(m_trigger_counters_mutex);
@@ -346,7 +363,7 @@ bool
 DFOModule::is_busy() const
 {
   if (m_processing_td.load()) {
-    TLOG(TLVL_NOTIFY_TRIGGER) << get_name() << " is busy processing a TriggerDecision";
+    TLOG_DEBUG(TLVL_NOTIFY_TRIGGER) << get_name() << " is busy processing a TriggerDecision";
     return true; // DFO is busy processing a TriggerDecision
   }
 
@@ -357,14 +374,14 @@ DFOModule::is_busy() const
     // Check if this DF app is not busy (has available slots)
     size_t occupied = dfapp.second->status.triggers_building.size() + dfapp.second->status.triggers_writing.size();
     if (!dfapp.second->status.is_busy && occupied < dfapp.second->status.busy_threshold) {
-      TLOG(TLVL_NOTIFY_TRIGGER) << get_name() << " is not busy: DF app " << dfapp.first
-                                << " has available slots (occupied: " << occupied
-                                << ", busy_threshold: " << dfapp.second->status.busy_threshold << ")";
+      TLOG_DEBUG(TLVL_NOTIFY_TRIGGER_VERBOSE)
+        << get_name() << " is not busy: DF app " << dfapp.first << " has available slots (occupied: " << occupied
+        << ", busy_threshold: " << dfapp.second->status.busy_threshold << ")";
       return false; // At least one DF app is available
     }
   }
 
-  TLOG(TLVL_NOTIFY_TRIGGER) << get_name() << " is busy: all DF apps are either busy or have stale statuses";
+  TLOG_DEBUG(TLVL_NOTIFY_TRIGGER) << get_name() << " is busy: all DF apps are either busy or have stale statuses";
   return true; // All DF apps are busy
 }
 
@@ -456,7 +473,7 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
 {
   TLOG_DEBUG(TLVL_WORK_STEPS) << get_name() << " Received DataflowStatus from " << status.decision_destination
                               << " for trigger_number " << status.trigger_id.trigger_number << " in run "
-                              << status.trigger_id.run_number;
+                              << status.trigger_id.run_number << " (current run is " << m_run_number << ")";
 
   {
     std::lock_guard<std::mutex> guard(m_status_mutex);
@@ -464,8 +481,33 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
     // Update or create entry for this dataflow app
     auto it = m_dataflow_statuses.find(status.decision_destination);
     if (it != m_dataflow_statuses.end()) {
+      if (status.trigger_id.run_number != m_run_number) {
+        if (status.trigger_id.run_number !=
+            m_dataflow_statuses[status.decision_destination]->status.trigger_id.run_number) {
+          ers::error(DFOModuleRunNumberMismatch(ERS_HERE,
+                                                get_name(),
+                                                status.trigger_id.run_number,
+                                                m_run_number,
+                                                status.decision_destination,
+                                                status.trigger_id.trigger_number));
+        } else {
+          if (status.triggers_building.size() == 0 && status.triggers_writing.size() == 0) {
+            // Empty DataflowStatus message from previous run, safe to ignore
+            return;
+          }
+        }
+      }
+
       it->second->update(status);
     } else {
+      if (status.trigger_id.run_number != m_run_number) {
+        ers::error(DFOModuleRunNumberMismatch(ERS_HERE,
+                                              get_name(),
+                                              status.trigger_id.run_number,
+                                              m_run_number,
+                                              status.decision_destination,
+                                              status.trigger_id.trigger_number));
+      }
       m_dataflow_statuses[status.decision_destination] =
         std::make_shared<ReceivedDataflowStatus>(status, m_dataflow_status_timeout);
     }
@@ -481,8 +523,18 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
 
     for (auto& trigger : status.triggers_building) {
       if (!m_assigned_trigger_decisions.count(trigger)) {
+        if (trigger.run_number != m_run_number) {
+          ers::error(DFOModuleRunNumberMismatch(ERS_HERE,
+                                                get_name(),
+                                                trigger.run_number,
+                                                m_run_number,
+                                                status.decision_destination,
+                                                trigger.trigger_number));
+          continue;
+        }
         ers::info(UnexpectedTriggerDecision(ERS_HERE, get_name(), trigger.trigger_number, status.decision_destination));
-        // Creating a placeholder for the assigned trigger decision with an empty TriggerDecision object. This is checked in receive_trigger_decision and updated if necessary.
+        // Creating a placeholder for the assigned trigger decision with an empty TriggerDecision object. This is
+        // checked in receive_trigger_decision and updated if necessary.
         m_assigned_trigger_decisions[trigger] = std::make_shared<AssignedTriggerDecision>(
           dfmessages::TriggerDecision(trigger.trigger_number, status.trigger_id.run_number),
           status.decision_destination);
@@ -490,9 +542,19 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
     }
     for (auto& trigger : status.triggers_writing) {
       if (!m_assigned_trigger_decisions.count(trigger)) {
+        if (trigger.run_number != m_run_number) {
+          ers::error(DFOModuleRunNumberMismatch(ERS_HERE,
+                                                get_name(),
+                                                trigger.run_number,
+                                                m_run_number,
+                                                status.decision_destination,
+                                                trigger.trigger_number));
+          continue;
+        }
         ers::warning(
           UnexpectedTriggerDecision(ERS_HERE, get_name(), trigger.trigger_number, status.decision_destination));
-        // Creating a placeholder for the assigned trigger decision with an empty TriggerDecision object. This is checked in receive_trigger_decision and updated if necessary.
+        // Creating a placeholder for the assigned trigger decision with an empty TriggerDecision object. This is
+        // checked in receive_trigger_decision and updated if necessary.
         m_assigned_trigger_decisions[trigger] = std::make_shared<AssignedTriggerDecision>(
           dfmessages::TriggerDecision(trigger.trigger_number, status.trigger_id.run_number),
           status.decision_destination);
@@ -502,8 +564,19 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
     for (auto& trigger : status.recently_completed_triggers) {
       if (m_assigned_trigger_decisions.count(trigger)) {
         ++m_completed_decisions;
+        auto td_duration = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
+                                                                                 m_decision_received_times[trigger]);
+        auto const& decision = m_assigned_trigger_decisions[trigger]->decision;
+
+        opmon::TRCompleteInfo i;
+        i.set_completion_time(td_duration.count());
+        i.set_tr_number(decision.trigger_number);
+        i.set_run_number(decision.run_number);
+        i.set_trigger_type(decision.trigger_type);
+        publish(std::move(i), {}, opmonlib::to_level(opmonlib::EntryOpMonLevel::kEventDriven));
       }
       m_statuses_for_trigger.erase(trigger);
+      m_decision_received_times.erase(trigger);
       m_assigned_trigger_decisions.erase(trigger);
     }
 
@@ -516,7 +589,7 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
     notify_trigger_if_needed();
   }
   m_status_cv.notify_all();
-}
+} // NOLINT(readability/fn_size)
 
 std::shared_ptr<AssignedTriggerDecision>
 DFOModule::find_slot(const dfmessages::TriggerDecision& decision)
@@ -667,6 +740,7 @@ DFOModule::status_watchdog_proc(std::stop_token stoken)
 bool
 DFOModule::send_status_requests(dfmessages::trigger_number_t trigger, size_t iteration)
 {
+  std::chrono::steady_clock::time_point start_time = std::chrono::steady_clock::now();
   std::set<std::string> destinations_to_request;
   {
     std::lock_guard<std::mutex> guard(m_status_mutex);
@@ -697,10 +771,10 @@ DFOModule::send_status_requests(dfmessages::trigger_number_t trigger, size_t ite
     }
   }
 
-  std::chrono::steady_clock::time_point start_time = std::chrono::steady_clock::now();
+  std::chrono::steady_clock::time_point wait_start = std::chrono::steady_clock::now();
   size_t statuses_received = 0;
   while (statuses_received < destinations_to_request.size() &&
-         std::chrono::steady_clock::now() - start_time < m_request_reply_wait) {
+         std::chrono::steady_clock::now() - wait_start < m_request_reply_wait) {
     std::unique_lock<std::mutex> guard(m_status_mutex);
     m_status_cv.wait_for(guard, m_request_reply_wait);
     auto it = m_statuses_for_trigger.find({ m_run_number, trigger });
@@ -708,6 +782,12 @@ DFOModule::send_status_requests(dfmessages::trigger_number_t trigger, size_t ite
       statuses_received = it->second.size();
     }
   }
+
+  auto end_time = std::chrono::steady_clock::now();
+  auto sending_requests = std::chrono::duration_cast<std::chrono::microseconds>(wait_start - start_time).count();
+  auto waiting_for_requests = std::chrono::duration_cast<std::chrono::microseconds>(end_time - wait_start).count();
+  m_request_send_time += sending_requests;
+  m_request_response_wait += waiting_for_requests;
 
   return statuses_received == destinations_to_request.size();
 }

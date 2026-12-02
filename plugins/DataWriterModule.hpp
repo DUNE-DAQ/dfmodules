@@ -53,12 +53,14 @@ private:
   // Commands
   void do_conf(const CommandData_t&);
   void do_start(const CommandData_t&);
+  void do_drain(const CommandData_t&);
   void do_stop(const CommandData_t&);
   void do_scrap(const CommandData_t&);
 
   // Callback
   void receive_trigger_record(std::unique_ptr<daqdataformats::TriggerRecord>&);
   std::atomic<bool> m_running = false;
+  std::atomic<bool> m_draining = false;
 
   // Configuration
   std::shared_ptr<appfwk::ConfigurationManager> m_module_configuration;
@@ -96,6 +98,7 @@ private:
   std::atomic<uint64_t> m_bytes_output = { 0 };         // NOLINT(build/unsigned)
   std::atomic<uint64_t> m_bytes_output_tot = { 0 };     // NOLINT(build/unsigned)
   std::atomic<uint64_t> m_writing_us = { 0 };           // NOLINT(build/unsigned)
+  std::atomic<uint64_t> m_max_writing_us = { 0 };       // NOLINT(build/unsigned)
 
   // Other
 
