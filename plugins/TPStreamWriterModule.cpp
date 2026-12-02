@@ -278,7 +278,7 @@ TPStreamWriterModule::do_work(std::atomic<bool>& running_flag)
                                                                excpt));
                                },
                                write_retry_policy,
-                               running_flag);
+                               [&]() { return running_flag.load(); });
           if (written) {
             ++m_timeslices_written;
             m_bytes_output += timeslice_ptr->get_total_size_bytes();

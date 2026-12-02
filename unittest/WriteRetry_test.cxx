@@ -31,7 +31,7 @@ BOOST_AUTO_TEST_CASE(SucceedsFirstTime)
   int calls = 0;
   int problems = 0;
   BOOST_REQUIRE(write_with_retries(
-    [&]() { calls += 1; }, [&](const RetryableDataStoreProblem&) { problems += 1; }, fast_policy, keep_trying));
+    [&]() { calls += 1; }, [&](const RetryableDataStoreProblem&) { problems += 1; }, fast_policy, [&]() { return keep_trying.load(); }));
   BOOST_REQUIRE_EQUAL(calls, 1);
   BOOST_REQUIRE_EQUAL(problems, 0);
 }
@@ -48,7 +48,7 @@ BOOST_AUTO_TEST_CASE(RetriesRetryableProblems)
     }
   };
   BOOST_REQUIRE(
-    write_with_retries(write, [&](const RetryableDataStoreProblem&) { problems += 1; }, fast_policy, keep_trying));
+    write_with_retries(write, [&](const RetryableDataStoreProblem&) { problems += 1; }, fast_policy, [&]() { return keep_trying.load(); }));
   BOOST_REQUIRE_EQUAL(calls, 4);
   BOOST_REQUIRE_EQUAL(problems, 3);
 }
@@ -62,7 +62,7 @@ BOOST_AUTO_TEST_CASE(StopsWhenAskedTo)
     keep_trying = false; // e.g. the run is stopped while retrying
     throw RetryableDataStoreProblem(ERS_HERE, "test", "a test write");
   };
-  BOOST_REQUIRE(!write_with_retries(write, [](const RetryableDataStoreProblem&) {}, fast_policy, keep_trying));
+  BOOST_REQUIRE(!write_with_retries(write, [](const RetryableDataStoreProblem&) {}, fast_policy, [&]() { return keep_trying.load(); }));
   BOOST_REQUIRE_EQUAL(calls, 1);
 }
 
@@ -85,7 +85,7 @@ BOOST_AUTO_TEST_CASE(StopDuringWaitPreventsAnotherAttempt)
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     keep_trying = false;
   });
-  bool written = write_with_retries(write, [](const RetryableDataStoreProblem&) {}, slow_policy, keep_trying);
+  bool written = write_with_retries(write, [](const RetryableDataStoreProblem&) {}, slow_policy, [&]() { return keep_trying.load(); });
   stopper.join();
 
   BOOST_REQUIRE(!written);
@@ -101,7 +101,7 @@ BOOST_AUTO_TEST_CASE(OtherExceptionsArePassedOn)
     throw std::runtime_error("not retryable");
   };
   BOOST_REQUIRE_THROW(
-    write_with_retries(write, [](const RetryableDataStoreProblem&) {}, fast_policy, keep_trying), std::runtime_error);
+    write_with_retries(write, [](const RetryableDataStoreProblem&) {}, fast_policy, [&]() { return keep_trying.load(); }), std::runtime_error);
   BOOST_REQUIRE_EQUAL(calls, 1);
 }
 
@@ -118,7 +118,7 @@ BOOST_AUTO_TEST_CASE(ZeroIncreaseFactorStillWaits)
     }
   };
   auto start = std::chrono::steady_clock::now();
-  BOOST_REQUIRE(write_with_retries(write, [](const RetryableDataStoreProblem&) {}, policy, keep_trying));
+  BOOST_REQUIRE(write_with_retries(write, [](const RetryableDataStoreProblem&) {}, policy, [&]() { return keep_trying.load(); }));
   BOOST_REQUIRE(std::chrono::steady_clock::now() - start >= std::chrono::microseconds(4 * 50));
 }
 
