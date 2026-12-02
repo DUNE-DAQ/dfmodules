@@ -10,7 +10,7 @@
 #include "dfmodules/RawDataFileConfig.hpp"
 #include "dfmodules/opmon/DataStore.pb.h"
 
-#include "rawdatafilelibs/FileUtils.hpp"
+#include "daqdatafilelibs/FileUtils.hpp"
 
 #include "appmodel/FilenameParams.hpp"
 #include "confmodel/DetectorConfig.hpp"
@@ -70,7 +70,7 @@ FileDataStore::FileDataStore(std::string const& name,
   }
 
   // Only a warning here: prepare_for_run() throws if the path is still invalid.
-  if (!rawdatafilelibs::get_free_space(m_path).has_value()) {
+  if (!daqdatafilelibs::get_free_space(m_path).has_value()) {
     ers::warning(InvalidOutputPath(ERS_HERE, get_name(), m_path));
   }
 }
@@ -87,46 +87,31 @@ FileDataStore::~FileDataStore()
 void
 FileDataStore::write(const daqdataformats::TriggerRecord& tr)
 {
-  auto const& header = tr.get_header_ref();
-  write_record(tr,
-               rawdatafilelibs::RecordType::kTriggerRecord,
-               tr.get_total_size_bytes(),
-               header.get_trigger_number(),
-               header.get_run_number(),
-               "trigger record");
+  write_record(tr, daqdatafilelibs::RecordType::kTriggerRecord, "trigger record");
 }
 
 void
 FileDataStore::write(const daqdataformats::TimeSlice& ts)
 {
-  auto const header = ts.get_header();
-  write_record(ts,
-               rawdatafilelibs::RecordType::kTimeSlice,
-               ts.get_total_size_bytes(),
-               header.timeslice_number,
-               header.run_number,
-               "time slice");
+  write_record(ts, daqdatafilelibs::RecordType::kTimeSlice, "time slice");
 }
 
-template<typename RecordType>
+template<daqdataformats::Record R>
 void
-FileDataStore::write_record(const RecordType& record,
-                            rawdatafilelibs::RecordType record_type,
-                            size_t record_size,
-                            size_t record_number,
-                            daqdataformats::run_number_t run_number,
-                            const std::string& object_name)
+FileDataStore::write_record(const R& record, daqdatafilelibs::RecordType record_type, const std::string& object_name)
 {
+  const size_t record_size = record.get_total_size_bytes();
+  const size_t record_number = record.get_record_id().number;
   throw_if_insufficient_space_for_object(record_size, object_name);
 
   increment_file_index_if_needed(record_size, record_number);
   m_current_record_number = record_number;
 
-  open_file_if_needed(get_file_name(run_number), record_type);
+  open_file_if_needed(get_file_name(record.get_run_number()), record_type);
 
-  if constexpr (std::is_same_v<RecordType, daqdataformats::TimeSlice>) {
-    if (m_writer->contains(daqdataformats::RecordID{ record.get_header().timeslice_number })) {
-      TimeSliceAlreadyExists excpt(ERS_HERE, get_name(), record.get_header().timeslice_number);
+  if constexpr (std::is_same_v<R, daqdataformats::TimeSlice>) {
+    if (m_writer->contains(record.get_record_id())) {
+      TimeSliceAlreadyExists excpt(ERS_HERE, get_name(), record.get_record_id().number);
       throw IgnorableDataStoreProblem(
         ERS_HERE, get_name(), "writing a time slice to file " + m_writer->get_current_file_name(), excpt);
     }
@@ -151,7 +136,7 @@ FileDataStore::prepare_for_run(daqdataformats::run_number_t run_number, bool run
   m_run_is_for_test_purposes = run_is_for_test_purposes;
 
   TLOG_DEBUG(TLVL_BASIC) << get_name() << ": Checking the free space for path: \"" << m_path << "\"";
-  auto free_space = rawdatafilelibs::get_free_space(m_path);
+  auto free_space = daqdatafilelibs::get_free_space(m_path);
   if (!free_space.has_value()) {
     throw InvalidOutputPath(ERS_HERE, get_name(), m_path);
   }
@@ -192,7 +177,7 @@ std::string
 FileDataStore::get_file_name(daqdataformats::run_number_t run_number) const
 {
   auto const* filename_conf = m_config_params->get_filename_params();
-  rawdatafilelibs::FilenameParams params;
+  daqdatafilelibs::FilenameParams params;
   params.directory_path = m_path;
   params.operational_environment = m_operational_environment;
   params.file_type_prefix = filename_conf->get_file_type_prefix();
@@ -202,13 +187,13 @@ FileDataStore::get_file_name(daqdataformats::run_number_t run_number) const
   params.digits_for_file_index = filename_conf->get_digits_for_file_index();
   params.writer_identifier = m_writer_identifier;
   params.extension = get_file_name_extension();
-  return rawdatafilelibs::make_file_name(params, run_number, m_file_index.load());
+  return daqdatafilelibs::make_file_name(params, run_number, m_file_index.load());
 }
 
 void
 FileDataStore::throw_if_insufficient_space_for_object(size_t obj_size, const std::string& obj_name) const
 {
-  size_t current_free_space = rawdatafilelibs::get_free_space(m_path).value_or(0);
+  size_t current_free_space = daqdatafilelibs::get_free_space(m_path).value_or(0);
   auto needed_space = static_cast<size_t>(m_free_space_safety_factor_for_write * static_cast<float>(obj_size));
 
   if (current_free_space < needed_space) {
@@ -273,7 +258,7 @@ FileDataStore::close_file_if_open()
 }
 
 void
-FileDataStore::open_file_if_needed(const std::string& file_name, rawdatafilelibs::RecordType record_type)
+FileDataStore::open_file_if_needed(const std::string& file_name, daqdatafilelibs::RecordType record_type)
 {
   if (m_writer && m_basic_name_of_open_file == file_name) {
     return;
@@ -283,12 +268,12 @@ FileDataStore::open_file_if_needed(const std::string& file_name, rawdatafilelibs
 
   // The creation time is taken once, after closing the previous file (which can take a while):
   // the file name (in seconds) and the file's creation timestamp come from the same reading.
-  rawdatafilelibs::FileMetadata metadata;
+  daqdatafilelibs::FileMetadata metadata;
   metadata.creation_timestamp_ms = now_ms();
 
   std::string unique_filename = file_name;
   if (!m_disable_unique_suffix) {
-    unique_filename = rawdatafilelibs::add_timestamp_suffix(
+    unique_filename = daqdatafilelibs::add_timestamp_suffix(
       file_name, get_file_name_extension(), static_cast<std::time_t>(metadata.creation_timestamp_ms / 1000));
   }
 
@@ -305,7 +290,7 @@ FileDataStore::open_file_if_needed(const std::string& file_name, rawdatafilelibs
   m_basic_name_of_open_file = file_name;
 
   try {
-    m_writer = std::make_unique<rawdatafilelibs::RawDataFileWriter>(
+    m_writer = std::make_unique<daqdatafilelibs::RawDataFileWriter>(
       make_writer_backend(record_type), unique_filename, metadata, m_source_id_geo_id_map);
   } catch (std::exception const& excpt) {
     throw FileOperationProblem(ERS_HERE, get_name(), unique_filename, excpt);

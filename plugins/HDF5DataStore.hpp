@@ -17,7 +17,7 @@
 
 #include "appmodel/HDF5DataStoreConf.hpp"
 #include "hdf5libs/HDF5Backend.hpp"
-#include "rawdatafilelibs/Backend.hpp"
+#include "daqdatafilelibs/Backend.hpp"
 
 #include <memory>
 #include <optional>
@@ -44,8 +44,8 @@ public:
 protected:
   std::string get_file_name_extension() const override { return "hdf5"; }
 
-  std::unique_ptr<rawdatafilelibs::WriterBackend> make_writer_backend(
-    rawdatafilelibs::RecordType /*record_type*/) override
+  std::unique_ptr<daqdatafilelibs::WriterBackend> make_writer_backend(
+    daqdatafilelibs::RecordType /*record_type*/) override
   {
     hdf5libs::HDF5WriterOptions options;
     options.file_layout_parameters = m_file_layout_parameters; // unset: the standard layout for the record type

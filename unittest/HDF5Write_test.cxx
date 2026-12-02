@@ -24,7 +24,7 @@
 #include "hdf5libs/HDF5RawDataFile.hpp"
 #include "opmonlib/TestOpMonManager.hpp"
 #include "opmonlib/Utils.hpp"
-#include "rawdatafilelibs/BackendFactory.hpp"
+#include "daqdatafilelibs/BackendFactory.hpp"
 
 #define BOOST_TEST_MODULE HDF5Write_test // NOLINT
 
@@ -307,8 +307,8 @@ BOOST_AUTO_TEST_CASE(HDF5DataStoreDefaultLayout)
 
   std::vector<std::string> file_list = get_files_matching_pattern(file_path, "hdf5writetest.*\\.hdf5");
   BOOST_REQUIRE_EQUAL(file_list.size(), 1);
-  auto reader = dunedaq::rawdatafilelibs::open_raw_data_file(file_list[0]);
-  BOOST_REQUIRE(reader->get_record_type() == dunedaq::rawdatafilelibs::RecordType::kTriggerRecord);
+  auto reader = dunedaq::daqdatafilelibs::open_raw_data_file(file_list[0]);
+  BOOST_REQUIRE(reader->get_record_type() == dunedaq::daqdatafilelibs::RecordType::kTriggerRecord);
   BOOST_REQUIRE_EQUAL(reader->get_trigger_record(dunedaq::daqdataformats::RecordID{ 1 }).get_fragments_ref().size(), 2);
   reader->close();
 
@@ -339,8 +339,8 @@ BOOST_AUTO_TEST_CASE(HDF5DataStoreConfLayout)
 
   std::vector<std::string> file_list = get_files_matching_pattern(file_path, "hdf5writetest.*\\.hdf5");
   BOOST_REQUIRE_EQUAL(file_list.size(), 1);
-  auto reader = dunedaq::rawdatafilelibs::open_raw_data_file(file_list[0]);
-  BOOST_REQUIRE(reader->get_record_type() == dunedaq::rawdatafilelibs::RecordType::kTimeSlice);
+  auto reader = dunedaq::daqdatafilelibs::open_raw_data_file(file_list[0]);
+  BOOST_REQUIRE(reader->get_record_type() == dunedaq::daqdatafilelibs::RecordType::kTimeSlice);
   BOOST_REQUIRE(reader->contains(dunedaq::daqdataformats::RecordID{ 77 }));
   BOOST_REQUIRE_EQUAL(reader->get_metadata().run_number, 0); // prepare_for_run wasn't called
   reader->close();

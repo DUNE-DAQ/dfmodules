@@ -2,10 +2,10 @@
  * @file FileDataStore.hpp
  *
  * The base class of DataStores that write raw data files, whatever their format: everything that
- * doesn't depend on the format, with the files written by rawdatafilelibs::RawDataFileWriter.
+ * doesn't depend on the format, with the files written by daqdatafilelibs::RawDataFileWriter.
  *
  * A DataStore for a format derives from FileDataStore and provides the file name extension and
- * a rawdatafilelibs::WriterBackend for each new file (see HDF5DataStore). Format-specific
+ * a daqdatafilelibs::WriterBackend for each new file (see HDF5DataStore). Format-specific
  * configuration goes in an OKS class derived from appmodel::DataStoreConf (e.g.
  * appmodel::HDF5DataStoreConf), which the plugin can get with get_configuration().cast<>().
  *
@@ -19,13 +19,14 @@
 
 #include "dfmodules/DataStore.hpp"
 
-#include "rawdatafilelibs/Backend.hpp"
-#include "rawdatafilelibs/FileMetadata.hpp"
-#include "rawdatafilelibs/RawDataFileWriter.hpp"
+#include "daqdatafilelibs/Backend.hpp"
+#include "daqdatafilelibs/FileMetadata.hpp"
+#include "daqdatafilelibs/RawDataFileWriter.hpp"
 
 #include "appfwk/DAQModule.hpp"
 #include "appmodel/DataStoreConf.hpp"
 #include "confmodel/Session.hpp"
+#include "daqdataformats/Record.hpp"
 #include "daqdataformats/SourceIDGeoIDMap.hpp"
 #include "daqdataformats/TimeSlice.hpp"
 #include "daqdataformats/TriggerRecord.hpp"
@@ -135,8 +136,8 @@ protected:
   virtual std::string get_file_name_extension() const = 0;
 
   // A new, unopened backend for the next file, which will hold records of the given type
-  virtual std::unique_ptr<rawdatafilelibs::WriterBackend> make_writer_backend(
-    rawdatafilelibs::RecordType record_type) = 0;
+  virtual std::unique_ptr<daqdatafilelibs::WriterBackend> make_writer_backend(
+    daqdatafilelibs::RecordType record_type) = 0;
 
   const appmodel::DataStoreConf& get_configuration() const noexcept { return *m_config_params; }
   const confmodel::Session& get_session() const noexcept { return *m_session; }
@@ -144,13 +145,9 @@ protected:
   void generate_opmon_data() override;
 
 private:
-  template<typename RecordType>
-  void write_record(const RecordType& record,
-                    rawdatafilelibs::RecordType record_type,
-                    size_t record_size,
-                    size_t record_number,
-                    daqdataformats::run_number_t run_number,
-                    const std::string& object_name);
+  // One implementation for both record types
+  template<daqdataformats::Record R>
+  void write_record(const R& record, daqdatafilelibs::RecordType record_type, const std::string& object_name);
 
   // The file name for the current run and file index, before any unique suffix
   std::string get_file_name(daqdataformats::run_number_t run_number) const;
@@ -162,10 +159,10 @@ private:
   void increment_file_index_if_needed(size_t size_of_object_to_write, size_t object_record_number);
 
   void reset_per_file_counters();
-  void open_file_if_needed(const std::string& file_name, rawdatafilelibs::RecordType record_type);
+  void open_file_if_needed(const std::string& file_name, daqdatafilelibs::RecordType record_type);
   void close_file_if_open();
 
-  std::unique_ptr<rawdatafilelibs::RawDataFileWriter> m_writer;
+  std::unique_ptr<daqdatafilelibs::RawDataFileWriter> m_writer;
   std::string m_basic_name_of_open_file;
 
   daqdataformats::run_number_t m_run_number{ 0 };
