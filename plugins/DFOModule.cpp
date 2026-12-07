@@ -567,7 +567,9 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
     }
 
     for (auto& [trigger, error_flags] : status.recently_completed_triggers) {
-      if (m_assigned_trigger_decisions.count(trigger)) {
+      if (m_assigned_trigger_decisions.count(trigger) &&
+          m_assigned_trigger_decisions[trigger]->connection_name == status.decision_destination) {
+        auto const& decision = m_assigned_trigger_decisions[trigger]->decision;
         if (error_flags != 0) {
           // Potential error handling
           if (error_flags & static_cast<uint16_t>( // NOLINT(build/unsigned)
@@ -576,12 +578,12 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
             if (decision) {
               triggers_to_reallocate.push_back(*decision);
             }
+            continue;
           }
         }
         ++m_completed_decisions;
         auto td_duration = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
                                                                                  m_decision_received_times[trigger]);
-        auto const& decision = m_assigned_trigger_decisions[trigger]->decision;
 
         opmon::TRCompleteInfo i;
         i.set_completion_time(td_duration.count());
@@ -589,10 +591,11 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
         i.set_run_number(decision.run_number);
         i.set_trigger_type(decision.trigger_type);
         publish(std::move(i), {}, opmonlib::to_level(opmonlib::EntryOpMonLevel::kEventDriven));
+
+        m_statuses_for_trigger.erase(trigger);
+        m_decision_received_times.erase(trigger);
+        m_assigned_trigger_decisions.erase(trigger);
       }
-      m_statuses_for_trigger.erase(trigger);
-      m_decision_received_times.erase(trigger);
-      m_assigned_trigger_decisions.erase(trigger);
     }
 
     if (m_assigned_trigger_decisions.size() > m_max_pending_decisions.load()) {
@@ -626,6 +629,9 @@ DFOModule::find_slot(const dfmessages::TriggerDecision& decision)
     for (const auto& [name, received_status] :
          m_statuses_for_trigger[{ decision.run_number, decision.trigger_number }]) {
       // Do not consider DF apps that are in error state for this trigger
+
+      TLOG_DEBUG(TLVL_WORK_STEPS) << "Candidate DF app: " << name << " for trigger_number " << decision.trigger_number
+                                  << " in error: " << received_status.in_error;
       if (!received_status.in_error) {
         candidates.emplace_back(received_status);
       }
@@ -743,7 +749,12 @@ DFOModule::status_watchdog_proc(std::stop_token stoken)
         if (!rstatus->status_updated) {
           ers::error(StaleDataflowStatus(ERS_HERE, get_name(), name, m_dataflow_status_timeout.count()));
           if (m_reallocate_building_triggers_on_timeout) {
+            TLOG_DEBUG(TLVL_WORK_STEPS) << get_name() << ": Reallocating triggers_building for stale DF app " << name;
             for (auto& trigger : rstatus->status.triggers_building) {
+              if (m_assigned_trigger_decisions.count(trigger) == 0) {
+                ers::error(LostTriggerDecision(ERS_HERE, get_name(), trigger.trigger_number, name));
+                continue;
+              }
               auto decision = reallocate_trigger_decision(trigger, m_assigned_trigger_decisions[trigger], guard);
               if (decision) {
                 triggers_to_reallocate.push_back(*decision);
@@ -751,7 +762,13 @@ DFOModule::status_watchdog_proc(std::stop_token stoken)
             }
           }
           if (m_reallocate_writing_triggers_on_timeout) {
+            TLOG_DEBUG(TLVL_WORK_STEPS) << get_name() << ": Reallocating triggers_writing for stale DF app " << name;
             for (auto& trigger : rstatus->status.triggers_writing) {
+
+              if (m_assigned_trigger_decisions.count(trigger) == 0) {
+                ers::error(LostTriggerDecision(ERS_HERE, get_name(), trigger.trigger_number, name));
+                continue;
+              }
               auto decision = reallocate_trigger_decision(trigger, m_assigned_trigger_decisions[trigger], guard);
               if (decision) {
                 triggers_to_reallocate.push_back(*decision);
