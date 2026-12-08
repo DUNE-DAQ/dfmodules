@@ -614,12 +614,11 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
         i.set_run_number(decision.run_number);
         i.set_trigger_type(decision.trigger_type);
         publish(std::move(i), {}, opmonlib::to_level(opmonlib::EntryOpMonLevel::kEventDriven));
-
       }
-        m_statuses_for_trigger.erase(trigger);
-        m_decision_received_times.erase(trigger);
-        m_assigned_trigger_decisions.erase(trigger);
-        m_completed_triggers.insert(trigger);
+      m_statuses_for_trigger.erase(trigger);
+      m_decision_received_times.erase(trigger);
+      m_assigned_trigger_decisions.erase(trigger);
+      m_completed_triggers.insert(trigger);
     }
     while (m_completed_triggers.size() > s_completed_trigger_history_size) {
       m_completed_triggers.erase(m_completed_triggers.begin());
@@ -681,18 +680,18 @@ DFOModule::find_slot(const dfmessages::TriggerDecision& decision)
   // Collect all candidates from known dataflow apps
   std::vector<dfmessages::DataflowStatus> candidates;
 
-    auto statuses_it = m_statuses_for_trigger.find({ decision.run_number, decision.trigger_number });
-    if (statuses_it != m_statuses_for_trigger.end()) {
-      for (const auto& [name, received_status] : statuses_it->second) {
-        // Do not consider DF apps that are in error state for this trigger
+  auto statuses_it = m_statuses_for_trigger.find({ decision.run_number, decision.trigger_number });
+  if (statuses_it != m_statuses_for_trigger.end()) {
+    for (const auto& [name, received_status] : statuses_it->second) {
+      // Do not consider DF apps that are in error state for this trigger
 
-        TLOG_DEBUG(TLVL_WORK_STEPS) << "Candidate DF app: " << name << " for trigger_number " << decision.trigger_number
-                                    << " in error: " << received_status.in_error;
-        if (!received_status.in_error) {
-          candidates.emplace_back(received_status);
-        }
+      TLOG_DEBUG(TLVL_WORK_STEPS) << "Candidate DF app: " << name << " for trigger_number " << decision.trigger_number
+                                  << " in error: " << received_status.in_error;
+      if (!received_status.in_error) {
+        candidates.emplace_back(received_status);
       }
     }
+  }
 
   if (candidates.empty()) {
     TLOG_DEBUG(TLVL_WORK_STEPS) << "No dataflow applications with valid status available";
