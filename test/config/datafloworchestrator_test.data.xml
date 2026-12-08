@@ -102,10 +102,10 @@
  </rel>
  <rel name="outputs">
   <ref class="NetworkConnection" id="triginh"/>
-  <ref class="NetworkConnection" id="trigdec_0"/>
-  <ref class="NetworkConnection" id="df_status_request_0"/>
-  <ref class="NetworkConnection" id="trigdec_1"/>
-  <ref class="NetworkConnection" id="df_status_request_1"/>
+  <ref class="NetworkConnection" id="trigdec_df0"/>
+  <ref class="NetworkConnection" id="df_status_request_df0"/>
+  <ref class="NetworkConnection" id="trigdec_df1"/>
+  <ref class="NetworkConnection" id="df_status_request_df1"/>
  </rel>
  <rel name="configuration" class="DFOConf" id="test_realloc"/>
 </obj>
@@ -128,8 +128,8 @@
  </rel>
  <rel name="outputs">
   <ref class="NetworkConnection" id="triginh"/>
-  <ref class="NetworkConnection" id="trigdec_0"/>
-  <ref class="NetworkConnection" id="df_status_request_0"/>
+  <ref class="NetworkConnection" id="trigdec_df0"/>
+  <ref class="NetworkConnection" id="df_status_request_df0"/>
  </rel>
  <rel name="configuration" class="DFOConf" id="test"/>
 </obj>
@@ -422,20 +422,20 @@
  <rel name="associated_service" class="Service" id="df_status"/>
 </obj>
 
-<obj class="NetworkConnection" id="df_status_request_0">
+<obj class="NetworkConnection" id="df_status_request_df0">
  <attr name="data_type" type="string" val="DataflowStatusRequest"/>
  <attr name="send_timeout_ms" type="u32" val="10"/>
  <attr name="recv_timeout_ms" type="u32" val="10"/>
  <attr name="connection_type" type="enum" val="kSendRecv"/>
- <rel name="associated_service" class="Service" id="df_status_request_0"/>
+ <rel name="associated_service" class="Service" id="df_status_request_df0"/>
 </obj>
 
-<obj class="NetworkConnection" id="df_status_request_1">
+<obj class="NetworkConnection" id="df_status_request_df1">
  <attr name="data_type" type="string" val="DataflowStatusRequest"/>
  <attr name="send_timeout_ms" type="u32" val="10"/>
  <attr name="recv_timeout_ms" type="u32" val="10"/>
  <attr name="connection_type" type="enum" val="kSendRecv"/>
- <rel name="associated_service" class="Service" id="df_status_request_1"/>
+ <rel name="associated_service" class="Service" id="df_status_request_df1"/>
 </obj>
 
 <obj class="NetworkConnection" id="trigdec">
@@ -446,20 +446,20 @@
  <rel name="associated_service" class="Service" id="trigdec"/>
 </obj>
 
-<obj class="NetworkConnection" id="trigdec_0">
+<obj class="NetworkConnection" id="trigdec_df0">
  <attr name="data_type" type="string" val="TriggerDecision"/>
  <attr name="send_timeout_ms" type="u32" val="10"/>
  <attr name="recv_timeout_ms" type="u32" val="10"/>
  <attr name="connection_type" type="enum" val="kSendRecv"/>
- <rel name="associated_service" class="Service" id="trigdec_0"/>
+ <rel name="associated_service" class="Service" id="trigdec_df0"/>
 </obj>
 
-<obj class="NetworkConnection" id="trigdec_1">
+<obj class="NetworkConnection" id="trigdec_df1">
  <attr name="data_type" type="string" val="TriggerDecision"/>
  <attr name="send_timeout_ms" type="u32" val="10"/>
  <attr name="recv_timeout_ms" type="u32" val="10"/>
  <attr name="connection_type" type="enum" val="kSendRecv"/>
- <rel name="associated_service" class="Service" id="trigdec_1"/>
+ <rel name="associated_service" class="Service" id="trigdec_df1"/>
 </obj>
 
 <obj class="NetworkConnection" id="triginh">
@@ -532,13 +532,13 @@
  <attr name="eth_device_name" type="string" val="lo"/>
 </obj>
 
-<obj class="Service" id="df_status_request_0">
+<obj class="Service" id="df_status_request_df0">
  <attr name="protocol" type="string" val="tcp"/>
  <attr name="port" type="u16" val="5051"/>
  <attr name="eth_device_name" type="string" val="lo"/>
 </obj>
 
-<obj class="Service" id="df_status_request_1">
+<obj class="Service" id="df_status_request_df1">
  <attr name="protocol" type="string" val="tcp"/>
  <attr name="port" type="u16" val="5052"/>
  <attr name="eth_device_name" type="string" val="lo"/>
@@ -550,13 +550,13 @@
  <attr name="eth_device_name" type="string" val="lo"/>
 </obj>
 
-<obj class="Service" id="trigdec_0">
+<obj class="Service" id="trigdec_df0">
  <attr name="protocol" type="string" val="tcp"/>
  <attr name="port" type="u16" val="5054"/>
  <attr name="eth_device_name" type="string" val="lo"/>
 </obj>
 
-<obj class="Service" id="trigdec_1">
+<obj class="Service" id="trigdec_df1">
  <attr name="protocol" type="string" val="tcp"/>
  <attr name="port" type="u16" val="5055"/>
  <attr name="eth_device_name" type="string" val="lo"/>
@@ -597,7 +597,7 @@
 
 <obj class="TRBModule" id="trb-01">
  <rel name="inputs">
-  <ref class="NetworkConnection" id="trigdec_0"/>
+  <ref class="NetworkConnection" id="trigdec_df0"/>
  </rel>
  <attr name="trigger_record_output" type="string" val="trigrec"/>
  <rel name="configuration" class="TRBConf" id="trb-01"/>

@@ -21,8 +21,11 @@
 
 #include "boost/test/unit_test.hpp"
 
+#include <condition_variable>
+#include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -84,13 +87,15 @@ struct ConnectionFixture
   static void send_token(
     dfmessages::trigger_number_t trigger_number,
     dfmessages::sequence_number_t sequence_number = dfmessages::TypeDefaults::s_invalid_sequence_number,
-    bool different_run = false)
+    bool different_run = false,
+    uint16_t error_flags = 0) // NOLINT(build/unsigned)
   {
     dfmessages::TriggerDecisionToken token;
     token.trigger_id = dfmessages::TriggerId{ different_run ? 2U : 1U, trigger_number };
     token.sequence_number = sequence_number;
     token.writer_identifier = "test_writer";
     token.data_size = 1234;
+    token.error_flags = error_flags;
     auto iom = iomanager::IOManager::get();
     auto sender = iom->get_sender<dfmessages::TriggerDecisionToken>("token");
     sender->send(std::move(token), iomanager::Sender::s_block);
@@ -110,13 +115,15 @@ struct ConnectionFixture
     dfmessages::trigger_number_t trigger_number,
     dfmessages::sequence_number_t sequence_number = dfmessages::TypeDefaults::s_invalid_sequence_number,
     size_t trigger_record_max_sequence_number = 0,
-    bool different_run = false)
+    bool different_run = false,
+    uint16_t error_flags = 0) // NOLINT(build/unsigned)
   {
     dfmessages::TRBCompletion trb_complete;
     trb_complete.trigger_id = dfmessages::TriggerId{ different_run ? 2U : 1U, trigger_number };
     trb_complete.sequence_number = sequence_number;
     trb_complete.source_id = daqdataformats::SourceID(daqdataformats::SourceID::Subsystem::kTRBuilder, 1);
     trb_complete.trigger_record_max_sequence_number = trigger_record_max_sequence_number;
+    trb_complete.error_flags = error_flags;
     auto iom = iomanager::IOManager::get();
     auto sender = iom->get_sender<dfmessages::TRBCompletion>("trb_completion");
     sender->send(std::move(trb_complete), iomanager::Sender::s_block); // NOLINT
@@ -988,6 +995,72 @@ BOOST_AUTO_TEST_CASE(MultipleSequences)
   dec_recv->remove_callback();
   dfs_recv->remove_callback();
   TLOG() << "Test case MultipleSequences END";
+}
+
+BOOST_AUTO_TEST_CASE(CompletionErrorFlags)
+{
+  auto dfs = appfwk::make_module("DataflowStatusModule", "test");
+  dfs->init(cfgMgr);
+
+  appfwk::DAQModule::CommandData_t null_data;
+  appfwk::DAQModule::CommandData_t start_data;
+  start_data.emplace("run", 1);
+
+  std::mutex status_mutex;
+  std::condition_variable status_updated;
+  dfmessages::DataflowStatus status;
+  auto iom = iomanager::IOManager::get();
+  auto dfs_recv = iom->get_receiver<dfmessages::DataflowStatus>("df_status");
+  dfs_recv->add_callback([&](const dfmessages::DataflowStatus& received) {
+    std::lock_guard<std::mutex> lock(status_mutex);
+    status = received;
+    status_updated.notify_one();
+  });
+  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_trb");
+  dec_recv->add_callback(ConnectionFixture::receive_trigger_decision);
+
+  dfs->execute_command("conf", null_data);
+  dfs->execute_command("start", start_data);
+  ConnectionFixture::send_trigdec(100);
+
+  bool building = false;
+  {
+    std::unique_lock<std::mutex> lock(status_mutex);
+    building = status_updated.wait_for(
+      lock, std::chrono::seconds(3), [&] { return status.triggers_building.count({ 1, 100 }) == 1; });
+  }
+  BOOST_CHECK(building);
+
+  if (building) {
+    const auto trb_timeout =
+      static_cast<uint16_t>(dfmessages::TriggerRecordErrorFlags::kTRBTimeout); // NOLINT(build/unsigned)
+    const auto trb_request_failure =
+      static_cast<uint16_t>(dfmessages::TriggerRecordErrorFlags::kTRBDataRequestFailure); // NOLINT(build/unsigned)
+    const auto writer_disabled =
+      static_cast<uint16_t>(dfmessages::TriggerRecordErrorFlags::kDataWriterDisabled); // NOLINT(build/unsigned)
+    const auto writer_failed =
+      static_cast<uint16_t>(dfmessages::TriggerRecordErrorFlags::kDataWriterFailedToWrite); // NOLINT(build/unsigned)
+
+    ConnectionFixture::send_trb_completion(100, 0, 1, false, trb_timeout);
+    ConnectionFixture::send_trb_completion(100, 1, 1, false, trb_request_failure);
+    ConnectionFixture::send_token(100, 0, false, writer_disabled);
+    ConnectionFixture::send_token(100, 1, false, writer_failed);
+
+    std::unique_lock<std::mutex> lock(status_mutex);
+    const bool completed = status_updated.wait_for(
+      lock, std::chrono::seconds(3), [&] { return status.recently_completed_triggers.count({ 1, 100 }) == 1; });
+    BOOST_CHECK(completed);
+    if (completed) {
+      BOOST_CHECK_EQUAL(status.recently_completed_triggers.at({ 1, 100 }),
+                        trb_timeout | trb_request_failure | writer_disabled | writer_failed);
+      BOOST_CHECK(status.in_error);
+    }
+  }
+
+  dfs->execute_command("stop", null_data);
+  dfs->execute_command("scrap", null_data);
+  dec_recv->remove_callback();
+  dfs_recv->remove_callback();
 }
 
 BOOST_AUTO_TEST_SUITE_END()

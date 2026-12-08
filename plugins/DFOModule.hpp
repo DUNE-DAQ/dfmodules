@@ -174,7 +174,6 @@ private:
                           std::shared_ptr<AssignedTriggerDecision>& assignment);
   // Dataflow application selection algorithm. The caller must hold m_status_mutex
   std::shared_ptr<AssignedTriggerDecision> find_slot(const dfmessages::TriggerDecision& decision);
-  void assign_trigger_decision(const std::shared_ptr<AssignedTriggerDecision>& assignment);
   std::optional<dfmessages::TriggerDecision> reallocate_trigger_decision(
     const dfmessages::TriggerId& trigger,
     const std::shared_ptr<AssignedTriggerDecision>& assignment,

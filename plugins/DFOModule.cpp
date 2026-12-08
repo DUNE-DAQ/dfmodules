@@ -266,7 +266,7 @@ DFOModule::receive_trigger_decision(const dfmessages::TriggerDecision& decision)
                                         << decision.trigger_number << ", which has already been completed";
       return;
     }
-    // Don't update, in case this is a re-issued TD
+    // Don't update existing entries, in case this is a re-issued TD
     if (!m_decision_received_times.count(trigger_id)) {
       m_decision_received_times[trigger_id] = decision_received;
     }
@@ -615,11 +615,11 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
         i.set_trigger_type(decision.trigger_type);
         publish(std::move(i), {}, opmonlib::to_level(opmonlib::EntryOpMonLevel::kEventDriven));
 
+      }
         m_statuses_for_trigger.erase(trigger);
         m_decision_received_times.erase(trigger);
         m_assigned_trigger_decisions.erase(trigger);
-      m_completed_triggers.insert(trigger);
-      }
+        m_completed_triggers.insert(trigger);
     }
     while (m_completed_triggers.size() > s_completed_trigger_history_size) {
       m_completed_triggers.erase(m_completed_triggers.begin());
@@ -681,21 +681,18 @@ DFOModule::find_slot(const dfmessages::TriggerDecision& decision)
   // Collect all candidates from known dataflow apps
   std::vector<dfmessages::DataflowStatus> candidates;
 
-  {
-    std::lock_guard<std::mutex> guard(m_status_mutex);
-  auto statuses_it = m_statuses_for_trigger.find({ decision.run_number, decision.trigger_number });
-  if (statuses_it != m_statuses_for_trigger.end()) {
-    for (const auto& [name, received_status] : statuses_it->second) {
-      // Do not consider DF apps that are in error state for this trigger
+    auto statuses_it = m_statuses_for_trigger.find({ decision.run_number, decision.trigger_number });
+    if (statuses_it != m_statuses_for_trigger.end()) {
+      for (const auto& [name, received_status] : statuses_it->second) {
+        // Do not consider DF apps that are in error state for this trigger
 
-      TLOG_DEBUG(TLVL_WORK_STEPS) << "Candidate DF app: " << name << " for trigger_number " << decision.trigger_number
-                                  << " in error: " << received_status.in_error;
-      if (!received_status.in_error) {
-        candidates.emplace_back(received_status);
+        TLOG_DEBUG(TLVL_WORK_STEPS) << "Candidate DF app: " << name << " for trigger_number " << decision.trigger_number
+                                    << " in error: " << received_status.in_error;
+        if (!received_status.in_error) {
+          candidates.emplace_back(received_status);
+        }
       }
     }
-  }
-  }
 
   if (candidates.empty()) {
     TLOG_DEBUG(TLVL_WORK_STEPS) << "No dataflow applications with valid status available";
@@ -765,16 +762,6 @@ DFOModule::find_slot(const dfmessages::TriggerDecision& decision)
                               << decision.trigger_number;
 
   return assignment;
-}
-
-void
-DFOModule::assign_trigger_decision(const std::shared_ptr<AssignedTriggerDecision>& assignment)
-{
-  TLOG_DEBUG(TLVL_WORK_STEPS) << "Assigning trigger_number " << assignment->decision.trigger_number << " to "
-                              << assignment->connection_name;
-
-  std::lock_guard<std::mutex> lk(m_status_mutex);
-  m_assigned_trigger_decisions[{ assignment->decision.run_number, assignment->decision.trigger_number }] = assignment;
 }
 
 std::optional<dfmessages::TriggerDecision>

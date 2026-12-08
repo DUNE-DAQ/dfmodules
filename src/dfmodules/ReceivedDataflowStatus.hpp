@@ -64,7 +64,7 @@ struct ReceivedDataflowStatus
       status_update_cv.wait_for(lock, status_timeout_ms);
       if (std::chrono::steady_clock::now() - received_time >= status_timeout_ms) {
         TLOG_DEBUG(32) << "DataflowStatus from " << status.decision_destination << " has not been updated for "
-                              << status_timeout_ms.count() << " ms, marking as stale";
+                       << status_timeout_ms.count() << " ms, marking as stale";
         status_updated.store(false);
       }
     }

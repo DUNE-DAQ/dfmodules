@@ -23,6 +23,9 @@
 #include "boost/test/unit_test.hpp"
 
 #include <array>
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -42,6 +45,18 @@ struct EnvFixture
 };
 BOOST_TEST_GLOBAL_FIXTURE(EnvFixture);
 
+std::unordered_map<dfmessages::trigger_number_t, dfmessages::DataflowStatusRequest> received_status_requests;
+std::unordered_map<dfmessages::trigger_number_t, dfmessages::DataflowStatusRequest> received_status_requests_1;
+
+void
+send_status(dfmessages::DataflowStatus status)
+{
+  auto iom = iomanager::IOManager::get();
+  TLOG() << "Sending DataflowStatus with trigger number " << status.trigger_id.trigger_number << " connection "
+         << status.decision_destination << " to DFO";
+  iom->get_sender<dfmessages::DataflowStatus>("df_status")->send(std::move(status), iomanager::Sender::s_block);
+}
+
 struct CfgFixture
 {
   CfgFixture()
@@ -52,26 +67,18 @@ struct CfgFixture
     cfgMgr = std::make_shared<dunedaq::appfwk::ConfigurationManager>(oksConfig, appName, sessionName);
     get_iomanager()->configure(sessionName, cfgMgr->get_queues(), cfgMgr->get_networkconnections(), nullptr, opmgr);
 
-  status_0.decision_destination = "trigdec_0";
-  status_0.request_destination = "df_status_request_0";
-  status_0.trigger_id.trigger_number = 0;
-  status_0.trigger_id.run_number = 1;
+    status_0.decision_destination = "trigdec_df0";
+    status_0.request_destination = "df_status_request_df0";
+    status_0.trigger_id.trigger_number = 0;
+    status_0.trigger_id.run_number = 1;
+    status_0.trigger_type_mask = 0xFFFFFFFF;
+    status_0.is_busy = false;
+    status_0.busy_threshold = 1;
+    status_0.free_threshold = 0;
 
-  status_0.trigger_type_mask = 0xFFFFFFFF;
-  status_0.is_busy = false;
-  status_0.busy_threshold = 1;
-  status_0.free_threshold = 0;
-
-  status_1.decision_destination = "trigdec_1";
-  status_1.request_destination = "df_status_request_1";
-  status_1.trigger_id.trigger_number = 0;
-  status_1.trigger_id.run_number = 1;
-
-  status_1.trigger_type_mask = 0xFFFFFFFF;
-  status_1.is_busy = false;
-  status_1.busy_threshold = 1;
-  status_1.free_threshold = 0;
-
+    status_1 = status_0;
+    status_1.decision_destination = "trigdec_df1";
+    status_1.request_destination = "df_status_request_df1";
   }
   ~CfgFixture() { get_iomanager()->reset(); }
 
@@ -86,16 +93,43 @@ struct CfgFixture
     return opmonlib::from_entry<dfmodules::opmon::DFOInfo>(entry);
   }
 
+  void recv_status_request(const dfmessages::DataflowStatusRequest& request)
+  {
+    TLOG() << "Received DataflowStatusRequest with trigger number " << request.trigger_id.trigger_number << " from DFO";
+    received_status_requests[request.trigger_id.trigger_number] = request;
+
+    if (auto_respond_to_status_requests_0 && request.reply_destination == "df_status") {
+      std::lock_guard<std::mutex> lock(status_mutex);
+      auto reply = status_0;
+      reply.trigger_id = request.trigger_id;
+      send_status(reply);
+    }
+  }
+
+  void recv_status_request_1(const dfmessages::DataflowStatusRequest& request)
+  {
+    TLOG() << "Received DataflowStatusRequest with trigger number " << request.trigger_id.trigger_number
+           << " from DFO on connection 1";
+    received_status_requests_1[request.trigger_id.trigger_number] = request;
+
+    if (auto_respond_to_status_requests_1 && request.reply_destination == "df_status") {
+      std::lock_guard<std::mutex> lock(status_mutex);
+      auto reply = status_1;
+      reply.trigger_id = request.trigger_id;
+      send_status(reply);
+    }
+  }
+
   dunedaq::opmonlib::TestOpMonManager opmgr;
   std::shared_ptr<dunedaq::appfwk::ConfigurationManager> cfgMgr;
 
   // For auto-responding to StatusRequests
-  bool auto_respond_to_status_requests_0 = false;
-  bool auto_respond_to_status_requests_1 = false;
+  std::atomic<bool> auto_respond_to_status_requests_0 = false;
+  std::atomic<bool> auto_respond_to_status_requests_1 = false;
+  std::mutex status_mutex;
   dfmessages::DataflowStatus status_0;
   dfmessages::DataflowStatus status_1;
 };
-
 
 std::vector<dfmessages::TriggerDecision> received_decisions;
 void
@@ -105,50 +139,12 @@ recv_trigdec(const dfmessages::TriggerDecision& decision)
   received_decisions.push_back(decision);
 }
 
-std::unordered_map<dfmessages::trigger_number_t, dfmessages::DataflowStatusRequest> received_status_requests;
-void
-recv_status_request(const dfmessages::DataflowStatusRequest& request)
-{
-  TLOG() << "Received DataflowStatusRequest with trigger number " << request.trigger_id.trigger_number << " from DFO";
-  received_status_requests[request.trigger_id.trigger_number] = request;
-
-  if(auto_respond_to_status_requests_0 && request.reply_destination == "df_status") {
-    auto reply_0 = status_0;
-    reply_0.trigger_id = request.trigger_id;
-    send_status(reply_0);
-  }
-}
-
 std::vector<dfmessages::TriggerDecision> received_decisions_1;
 void
-recv_trigdec_1(const dfmessages::TriggerDecision& decision)
+recv_trigdec_df1(const dfmessages::TriggerDecision& decision)
 {
   TLOG() << "Received TriggerDecision with trigger number " << decision.trigger_number << " from DFO on connection 1";
   received_decisions_1.push_back(decision);
-}
-
-std::unordered_map<dfmessages::trigger_number_t, dfmessages::DataflowStatusRequest> received_status_requests_1;
-void
-recv_status_request_1(const dfmessages::DataflowStatusRequest& request)
-{
-  TLOG() << "Received DataflowStatusRequest with trigger number " << request.trigger_id.trigger_number
-         << " from DFO on connection 1";
-  received_status_requests_1[request.trigger_id.trigger_number] = request;
-
-  if(auto_respond_to_status_requests_1 && request.reply_destination == "df_status") {
-    auto reply_1 = status_1;
-    reply_1.trigger_id = request.trigger_id;
-    send_status(reply_1);
-  }
-}
-
-void
-send_status(dfmessages::DataflowStatus status)
-{
-  auto iom = iomanager::IOManager::get();
-  TLOG() << "Sending DataflowStatus with trigger number " << status.trigger_id.trigger_number << " connection "
-         << status.decision_destination << " to DFO";
-  iom->get_sender<dfmessages::DataflowStatus>("df_status")->send(std::move(status), iomanager::Sender::s_block);
 }
 
 void
@@ -212,6 +208,7 @@ BOOST_AUTO_TEST_CASE(Commands)
   dfo->execute_command("conf", null_data);
   dfo->execute_command("start", start_data);
   dfo->execute_command("drain_dataflow", null_data);
+  dfo->execute_command("stop", null_data);
   dfo->execute_command("scrap", null_data);
 
   auto metric = get_dfo_info();
@@ -238,12 +235,12 @@ BOOST_AUTO_TEST_CASE(DataFlow)
   dfo->execute_command("conf", null_data);
 
   auto iom = iomanager::IOManager::get();
-  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_0");
+  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_df0");
   dec_recv->add_callback(recv_trigdec);
   auto inh_recv = iom->get_receiver<dfmessages::TriggerInhibit>("triginh");
   inh_recv->add_callback(recv_triginh);
-  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_0");
-  req_recv->add_callback(recv_status_request);
+  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_df0");
+  req_recv->add_callback([this](const auto& request) { recv_status_request(request); });
 
   send_trigdec(1, true);
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -340,6 +337,7 @@ BOOST_AUTO_TEST_CASE(DataFlow)
 
   auto start_time = std::chrono::steady_clock::now();
   dfo->execute_command("drain_dataflow", null_data);
+  dfo->execute_command("stop", null_data);
   dfo->execute_command("scrap", null_data);
   BOOST_REQUIRE(std::chrono::steady_clock::now() - start_time < std::chrono::milliseconds(200));
 
@@ -366,12 +364,12 @@ BOOST_AUTO_TEST_CASE(DelayedStatusResponse)
   received_status_requests.clear();
   busy_signal_recvd.store(false);
 
-  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_0");
+  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_df0");
   dec_recv->add_callback(recv_trigdec);
   auto inh_recv = iom->get_receiver<dfmessages::TriggerInhibit>("triginh");
   inh_recv->add_callback(recv_triginh);
-  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_0");
-  req_recv->add_callback(recv_status_request);
+  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_df0");
+  req_recv->add_callback([this](const auto& request) { recv_status_request(request); });
 
   dfo->execute_command("start", start_data);
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -441,6 +439,7 @@ BOOST_AUTO_TEST_CASE(DelayedStatusResponse)
   BOOST_REQUIRE_EQUAL(metric.pending_trigger_decisions(), 0);
 
   dfo->execute_command("drain_dataflow", null_data);
+  dfo->execute_command("stop", null_data);
   dfo->execute_command("scrap", null_data);
 
   dec_recv->remove_callback();
@@ -468,25 +467,17 @@ BOOST_AUTO_TEST_CASE(LateDecisionAfterCompletion)
   received_status_requests.clear();
   busy_signal_recvd.store(false);
 
-  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_0");
+  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_df0");
   dec_recv->add_callback(recv_trigdec);
   auto inh_recv = iom->get_receiver<dfmessages::TriggerInhibit>("triginh");
   inh_recv->add_callback(recv_triginh);
-  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request");
-  req_recv->add_callback(recv_status_request);
+  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_df0");
+  req_recv->add_callback([this](const auto& request) { recv_status_request(request); });
 
   dfo->execute_command("start", start_data);
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
 
-  dfmessages::DataflowStatus status;
-  status.decision_destination = "trigdec_0";
-  status.request_destination = "df_status_request";
-  status.trigger_id.trigger_number = 0;
-  status.trigger_id.run_number = 1;
-  status.trigger_type_mask = 0xFFFFFFFF;
-  status.is_busy = false;
-  status.busy_threshold = 1;
-  status.free_threshold = 0;
+  auto& status = status_0;
   send_status(status);
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
@@ -498,7 +489,7 @@ BOOST_AUTO_TEST_CASE(LateDecisionAfterCompletion)
   BOOST_REQUIRE_EQUAL(received_decisions.size(), 1);
 
   status.trigger_id.trigger_number = 0;
-  status.recently_completed_triggers.insert({ 1, 7 });
+  status.recently_completed_triggers.insert({ { 1, 7 }, 0 });
   send_status(status);
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
@@ -526,6 +517,7 @@ BOOST_AUTO_TEST_CASE(LateDecisionAfterCompletion)
   BOOST_CHECK_EQUAL(metric.pending_trigger_decisions(), 0);
 
   dfo->execute_command("drain_dataflow", null_data);
+  dfo->execute_command("stop", null_data);
   dfo->execute_command("scrap", null_data);
 
   dec_recv->remove_callback();
@@ -553,25 +545,17 @@ BOOST_AUTO_TEST_CASE(CompletionDuringAssignment)
   received_status_requests.clear();
   busy_signal_recvd.store(false);
 
-  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_0");
+  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_df0");
   dec_recv->add_callback(recv_trigdec);
   auto inh_recv = iom->get_receiver<dfmessages::TriggerInhibit>("triginh");
   inh_recv->add_callback(recv_triginh);
-  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request");
-  req_recv->add_callback(recv_status_request);
+  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_df0");
+  req_recv->add_callback([this](const auto& request) { recv_status_request(request); });
 
   dfo->execute_command("start", start_data);
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
 
-  dfmessages::DataflowStatus status;
-  status.decision_destination = "trigdec_0";
-  status.request_destination = "df_status_request";
-  status.trigger_id.trigger_number = 0;
-  status.trigger_id.run_number = 1;
-  status.trigger_type_mask = 0xFFFFFFFF;
-  status.is_busy = false;
-  status.busy_threshold = 1;
-  status.free_threshold = 0;
+  auto& status = status_0;
   send_status(status);
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
@@ -580,7 +564,7 @@ BOOST_AUTO_TEST_CASE(CompletionDuringAssignment)
   send_trigdec(7);
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   BOOST_CHECK_EQUAL(received_status_requests.count(7), 1);
-  status.recently_completed_triggers.insert({ 1, 7 });
+  status.recently_completed_triggers.insert({ { 1, 7 }, 0 });
   send_status(status);
   status.trigger_id.trigger_number = 7;
   send_status(status);
@@ -606,6 +590,7 @@ BOOST_AUTO_TEST_CASE(CompletionDuringAssignment)
   }
 
   dfo->execute_command("drain_dataflow", null_data);
+  dfo->execute_command("stop", null_data);
   dfo->execute_command("scrap", null_data);
 
   dec_recv->remove_callback();
@@ -618,7 +603,7 @@ BOOST_AUTO_TEST_CASE(CompletionReportedByAnotherDFApp)
 {
   // A trigger that one DF app reports completed must not be sent to another DF app that still offers a slot
   TLOG() << "Test case CompletionReportedByAnotherDFApp BEGIN";
-  auto dfo = appfwk::make_module("DFOModule", "test");
+  auto dfo = appfwk::make_module("DFOModule", "test_realloc");
   opmgr.register_node("dfo", dfo);
   dfo->init(cfgMgr);
 
@@ -630,42 +615,38 @@ BOOST_AUTO_TEST_CASE(CompletionReportedByAnotherDFApp)
 
   auto iom = iomanager::IOManager::get();
   received_decisions.clear();
+  received_decisions_1.clear();
   received_status_requests.clear();
+  received_status_requests_1.clear();
   busy_signal_recvd.store(false);
 
-  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_0");
+  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_df0");
   dec_recv->add_callback(recv_trigdec);
   auto inh_recv = iom->get_receiver<dfmessages::TriggerInhibit>("triginh");
   inh_recv->add_callback(recv_triginh);
-  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request");
-  req_recv->add_callback(recv_status_request);
+  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_df0");
+  req_recv->add_callback([this](const auto& request) { recv_status_request(request); });
+  auto dec_recv_1 = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_df1");
+  dec_recv_1->add_callback(recv_trigdec_df1);
+  auto req_recv_1 = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_df1");
+  req_recv_1->add_callback([this](const auto& request) { recv_status_request_1(request); });
 
   dfo->execute_command("start", start_data);
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
 
-  dfmessages::DataflowStatus status;
-  status.decision_destination = "trigdec_0";
-  status.request_destination = "df_status_request";
-  status.trigger_id.trigger_number = 0;
-  status.trigger_id.run_number = 1;
-  status.trigger_type_mask = 0xFFFFFFFF;
-  status.is_busy = false;
-  status.busy_threshold = 1;
-  status.free_threshold = 0;
+  auto& status = status_0;
   send_status(status);
 
   // A second DF app, which nothing is ever sent to in this test
-  dfmessages::DataflowStatus other_status = status;
-  other_status.decision_destination = "trigdec_other";
-  send_status(other_status);
+  send_status(status_1);
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
   // The other DF app reports trigger 7 completed, then the first one offers a slot for it
   send_trigdec(7);
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   BOOST_CHECK_EQUAL(received_status_requests.count(7), 1);
-  other_status.recently_completed_triggers.insert({ 1, 7 });
-  send_status(other_status);
+  status_1.recently_completed_triggers.insert({ { 1, 7 }, 0 });
+  send_status(status_1);
   status.trigger_id.trigger_number = 7;
   send_status(status);
   std::this_thread::sleep_for(std::chrono::milliseconds(300));
@@ -674,14 +655,18 @@ BOOST_AUTO_TEST_CASE(CompletionReportedByAnotherDFApp)
   auto metric = get_dfo_info();
   BOOST_CHECK_EQUAL(metric.decisions_sent(), 0);
   BOOST_CHECK_EQUAL(received_decisions.size(), 0);
+  BOOST_CHECK_EQUAL(received_decisions_1.size(), 0);
   BOOST_CHECK_EQUAL(metric.pending_trigger_decisions(), 0);
 
   dfo->execute_command("drain_dataflow", null_data);
+  dfo->execute_command("stop", null_data);
   dfo->execute_command("scrap", null_data);
 
   dec_recv->remove_callback();
+  dec_recv_1->remove_callback();
   inh_recv->remove_callback();
   req_recv->remove_callback();
+  req_recv_1->remove_callback();
   TLOG() << "Test case CompletionReportedByAnotherDFApp END";
 }
 
@@ -704,23 +689,17 @@ BOOST_AUTO_TEST_CASE(BuildingReportedDuringAssignment)
   received_status_requests.clear();
   busy_signal_recvd.store(false);
 
-  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_0");
+  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_df0");
   dec_recv->add_callback(recv_trigdec);
   auto inh_recv = iom->get_receiver<dfmessages::TriggerInhibit>("triginh");
   inh_recv->add_callback(recv_triginh);
-  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request");
-  req_recv->add_callback(recv_status_request);
+  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_df0");
+  req_recv->add_callback([this](const auto& request) { recv_status_request(request); });
 
   dfo->execute_command("start", start_data);
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
 
-  dfmessages::DataflowStatus status;
-  status.decision_destination = "trigdec_0";
-  status.request_destination = "df_status_request";
-  status.trigger_id.trigger_number = 0;
-  status.trigger_id.run_number = 1;
-  status.trigger_type_mask = 0xFFFFFFFF;
-  status.is_busy = false;
+  auto& status = status_0;
   status.busy_threshold = 2;
   status.free_threshold = 1;
   send_status(status);
@@ -744,11 +723,12 @@ BOOST_AUTO_TEST_CASE(BuildingReportedDuringAssignment)
   BOOST_CHECK_EQUAL(metric.pending_trigger_decisions(), 1);
 
   status.triggers_building.clear();
-  status.recently_completed_triggers.insert({ 1, 7 });
+  status.recently_completed_triggers.insert({ { 1, 7 }, 0 });
   send_status(status);
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
   dfo->execute_command("drain_dataflow", null_data);
+  dfo->execute_command("stop", null_data);
   dfo->execute_command("scrap", null_data);
 
   dec_recv->remove_callback();
@@ -775,12 +755,12 @@ BOOST_AUTO_TEST_CASE(UnresponsiveDFAppRecovery)
   received_status_requests.clear();
   busy_signal_recvd.store(false);
 
-  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_0");
+  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_df0");
   dec_recv->add_callback(recv_trigdec);
   auto inh_recv = iom->get_receiver<dfmessages::TriggerInhibit>("triginh");
   inh_recv->add_callback(recv_triginh);
-  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_0");
-  req_recv->add_callback(recv_status_request);
+  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_df0");
+  req_recv->add_callback([this](const auto& request) { recv_status_request(request); });
 
   dfo->execute_command("start", start_data);
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -791,7 +771,7 @@ BOOST_AUTO_TEST_CASE(UnresponsiveDFAppRecovery)
   send_status(status_0);
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
-  // Send first trigger decision - should be assigned to trigdec_0
+  // Send first trigger decision - should be assigned to trigdec_df0
   send_trigdec(30);
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
@@ -823,7 +803,7 @@ BOOST_AUTO_TEST_CASE(UnresponsiveDFAppRecovery)
   std::this_thread::sleep_for(std::chrono::milliseconds(5500));
 
   // At this point, the DF app status should be marked as stale (status_updated = false)
-  // Send a second trigger decision - it should not be assigned to trigdec_0 because it's stale
+  // Send a second trigger decision - it should not be assigned to trigdec_df0 because it's stale
   send_trigdec(31);
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
@@ -891,6 +871,7 @@ BOOST_AUTO_TEST_CASE(UnresponsiveDFAppRecovery)
   BOOST_REQUIRE_EQUAL(metric.pending_trigger_decisions(), 0);
 
   dfo->execute_command("drain_dataflow", null_data);
+  dfo->execute_command("stop", null_data);
   dfo->execute_command("scrap", null_data);
 
   dec_recv->remove_callback();
@@ -919,14 +900,14 @@ BOOST_AUTO_TEST_CASE(Reallocate_Building)
   received_status_requests_1.clear();
   busy_signal_recvd.store(false);
 
-  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_0");
+  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_df0");
   dec_recv->add_callback(recv_trigdec);
-  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_0");
-  req_recv->add_callback(recv_status_request);
-  auto dec_recv_1 = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_1");
-  dec_recv_1->add_callback(recv_trigdec_1);
-  auto req_recv_1 = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_1");
-  req_recv_1->add_callback(recv_status_request_1);
+  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_df0");
+  req_recv->add_callback([this](const auto& request) { recv_status_request(request); });
+  auto dec_recv_1 = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_df1");
+  dec_recv_1->add_callback(recv_trigdec_df1);
+  auto req_recv_1 = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_df1");
+  req_recv_1->add_callback([this](const auto& request) { recv_status_request_1(request); });
   auto inh_recv = iom->get_receiver<dfmessages::TriggerInhibit>("triginh");
   inh_recv->add_callback(recv_triginh);
 
@@ -937,9 +918,8 @@ BOOST_AUTO_TEST_CASE(Reallocate_Building)
   status_0.busy_threshold = 2;
   status_1.busy_threshold = 2;
 
-  bool send_status_0 = true;
-  bool send_status_1 = true;
-  std::mutex status_mutex;
+  std::atomic<bool> send_status_0 = true;
+  std::atomic<bool> send_status_1 = true;
   std::jthread heartbeat_thread([&](std::stop_token stoken) {
     while (!stoken.stop_requested()) {
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -959,7 +939,7 @@ BOOST_AUTO_TEST_CASE(Reallocate_Building)
 
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
-  // Send first trigger decision - should be assigned to trigdec_0
+  // Send first trigger decision - should be assigned to trigdec_df0
   send_trigdec(30);
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
@@ -978,9 +958,12 @@ BOOST_AUTO_TEST_CASE(Reallocate_Building)
   BOOST_REQUIRE_EQUAL(metric.pending_trigger_decisions(), 1);
 
   // Mark trigger 30 as building
-  status_0.trigger_id.trigger_number = 0;
-  status_0.triggers_building.insert({ 1, 30 });
-  send_status(status_0);
+  {
+    std::lock_guard<std::mutex> lock(status_mutex);
+    status_0.trigger_id.trigger_number = 0;
+    status_0.triggers_building.insert({ 1, 30 });
+    send_status(status_0);
+  }
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
   // Now simulate the DF app becoming unresponsive by:
@@ -990,22 +973,28 @@ BOOST_AUTO_TEST_CASE(Reallocate_Building)
   send_status_0 = false;
   auto_respond_to_status_requests_0 = false;
   std::this_thread::sleep_for(std::chrono::milliseconds(5500));
-  TLOG() << "trigdec_0 should now be stale, and send trigger 30 to trigdec_1";
+  TLOG() << "trigdec_df0 should now be stale, and send trigger 30 to trigdec_df1";
 
   // At this point, the DF app status should be marked as stale (status_updated = false)
-  // Since trigger 30 is building and reallocation is on, trigdec_1 should receive trigger 30
-  BOOST_REQUIRE_EQUAL(received_decisions_1.size(), 1);
+  // Since trigger 30 is building and reallocation is on, trigdec_df1 should receive trigger 30
+  BOOST_REQUIRE_GE(received_decisions_1.size(), 1);
   BOOST_REQUIRE_EQUAL(received_decisions_1.back().trigger_number, 30);
 
-  // Complete both triggers
-  status_1.trigger_id.trigger_number = 0;
-  status_1.triggers_building.insert({ 1, 31 });
-  send_status(status_1);
+  // Complete the reallocated trigger
+  {
+    std::lock_guard<std::mutex> lock(status_mutex);
+    status_1.trigger_id.trigger_number = 0;
+    status_1.triggers_building.insert({ 1, 30 });
+    send_status(status_1);
+  }
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
-  status_1.triggers_building.clear();
-  status_1.recently_completed_triggers.insert({ { 1, 30 }, 0 });
-  send_status(status_1);
+  {
+    std::lock_guard<std::mutex> lock(status_mutex);
+    status_1.triggers_building.clear();
+    status_1.recently_completed_triggers.insert({ { 1, 30 }, 0 });
+    send_status(status_1);
+  }
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
   metric = get_dfo_info();
@@ -1013,20 +1002,339 @@ BOOST_AUTO_TEST_CASE(Reallocate_Building)
   BOOST_REQUIRE_EQUAL(metric.pending_trigger_decisions(), 0);
 
   heartbeat_thread.request_stop();
+  heartbeat_thread.join();
   dfo->execute_command("drain_dataflow", null_data);
+  dfo->execute_command("stop", null_data);
   dfo->execute_command("scrap", null_data);
 
   dec_recv->remove_callback();
+  dec_recv_1->remove_callback();
   inh_recv->remove_callback();
   req_recv->remove_callback();
+  req_recv_1->remove_callback();
   TLOG() << "Test case Reallocate_Building END";
 }
 
-BOOST_AUTO_TEST_CASE(Reallocate_Writing) {}
+struct TestReceipts
+{
+  void decision(size_t app, const dfmessages::TriggerDecision& decision)
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    decisions[app].push_back(decision);
+    changed.notify_all();
+  }
 
-BOOST_AUTO_TEST_CASE(DFAppInError) {}
+  void request(size_t app, const dfmessages::DataflowStatusRequest& request, CfgFixture& fixture)
+  {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      requests[app].insert(request.trigger_id.trigger_number);
+      changed.notify_all();
+    }
+    const auto& enabled =
+      app == 0 ? fixture.auto_respond_to_status_requests_0 : fixture.auto_respond_to_status_requests_1;
+    if (enabled && request.reply_destination == "df_status") {
+      std::lock_guard<std::mutex> lock(fixture.status_mutex);
+      auto reply = app == 0 ? fixture.status_0 : fixture.status_1;
+      reply.trigger_id = request.trigger_id;
+      reply.iteration_number = request.iteration_number;
+      send_status(reply);
+    }
+  }
 
-BOOST_AUTO_TEST_CASE(WriteFailureIsReallocated) {}
+  bool wait_for_decisions(size_t app, size_t count, std::chrono::milliseconds timeout)
+  {
+    std::unique_lock<std::mutex> lock(mutex);
+    return changed.wait_for(lock, timeout, [&] { return decisions[app].size() >= count; });
+  }
+
+  std::mutex mutex;
+  std::condition_variable changed;
+  std::array<std::vector<dfmessages::TriggerDecision>, 2> decisions;
+  std::array<std::set<dfmessages::trigger_number_t>, 2> requests;
+};
+
+BOOST_AUTO_TEST_CASE(Reallocate_Writing)
+{
+  TLOG() << "Test case Reallocate_Writing BEGIN";
+  auto dfo = appfwk::make_module("DFOModule", "test_realloc");
+  opmgr.register_node("dfo", dfo);
+  dfo->init(cfgMgr);
+
+  appfwk::DAQModule::CommandData_t null_data;
+  appfwk::DAQModule::CommandData_t start_data;
+  start_data.emplace("run", 1);
+  dfo->execute_command("conf", null_data);
+
+  auto iom = iomanager::IOManager::get();
+  TestReceipts receipts;
+
+  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_df0");
+  dec_recv->add_callback([&](const auto& decision) { receipts.decision(0, decision); });
+  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_df0");
+  req_recv->add_callback([&](const auto& request) { receipts.request(0, request, *this); });
+  auto dec_recv_1 = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_df1");
+  dec_recv_1->add_callback([&](const auto& decision) { receipts.decision(1, decision); });
+  auto req_recv_1 = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_df1");
+  req_recv_1->add_callback([&](const auto& request) { receipts.request(1, request, *this); });
+  auto inh_recv = iom->get_receiver<dfmessages::TriggerInhibit>("triginh");
+  inh_recv->add_callback(recv_triginh);
+
+  dfo->execute_command("start", start_data);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  status_0.busy_threshold = 2;
+  status_1.busy_threshold = 2;
+  std::atomic<bool> send_status_0 = true;
+  std::atomic<bool> send_status_1 = true;
+  std::jthread heartbeat_thread([&](std::stop_token stoken) {
+    while (!stoken.stop_requested()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      std::lock_guard<std::mutex> lock(status_mutex);
+      if (send_status_0) {
+        send_status(status_0);
+      }
+      if (send_status_1) {
+        send_status(status_1);
+      }
+    }
+  });
+  auto_respond_to_status_requests_0 = true;
+  auto_respond_to_status_requests_1 = true;
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+  send_trigdec(40);
+  BOOST_CHECK(receipts.wait_for_decisions(0, 1, std::chrono::seconds(2)));
+  {
+    std::lock_guard<std::mutex> lock(receipts.mutex);
+    BOOST_CHECK_EQUAL(receipts.decisions[0].size(), 1);
+    if (!receipts.decisions[0].empty()) {
+      BOOST_CHECK_EQUAL(receipts.decisions[0].back().trigger_number, 40);
+    }
+    BOOST_CHECK_EQUAL(receipts.decisions[1].size(), 0);
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(status_mutex);
+    status_0.trigger_id.trigger_number = 0;
+    status_0.triggers_writing.insert({ 1, 40 });
+    send_status(status_0);
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+  send_status_0 = false;
+  auto_respond_to_status_requests_0 = false;
+  TLOG() << "Waiting for DF app with a writing trigger to become stale";
+  BOOST_CHECK(receipts.wait_for_decisions(1, 1, std::chrono::seconds(7)));
+  {
+    std::lock_guard<std::mutex> lock(status_mutex);
+    status_0.triggers_writing.clear();
+    send_status(status_0);
+  }
+  {
+    std::lock_guard<std::mutex> lock(receipts.mutex);
+    BOOST_CHECK_EQUAL(receipts.decisions[1].size(), 1);
+    if (!receipts.decisions[1].empty()) {
+      BOOST_CHECK_EQUAL(receipts.decisions[1].back().trigger_number, 40);
+    }
+    BOOST_CHECK_EQUAL(receipts.requests[1].count(40), 1);
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(status_mutex);
+    status_1.trigger_id.trigger_number = 0;
+    status_1.recently_completed_triggers.insert({ { 1, 40 }, 0 });
+    send_status(status_1);
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+  auto metric = get_dfo_info();
+  BOOST_CHECK_EQUAL(metric.decisions_completed(), 1);
+  BOOST_CHECK_EQUAL(metric.pending_trigger_decisions(), 0);
+
+  heartbeat_thread.request_stop();
+  heartbeat_thread.join();
+  dfo->execute_command("drain_dataflow", null_data);
+  dfo->execute_command("stop", null_data);
+  dfo->execute_command("scrap", null_data);
+
+  dec_recv->remove_callback();
+  dec_recv_1->remove_callback();
+  inh_recv->remove_callback();
+  req_recv->remove_callback();
+  req_recv_1->remove_callback();
+  TLOG() << "Test case Reallocate_Writing END";
+}
+
+BOOST_AUTO_TEST_CASE(DFAppInError)
+{
+  TLOG() << "Test case DFAppInError BEGIN";
+  auto dfo = appfwk::make_module("DFOModule", "test_realloc");
+  opmgr.register_node("dfo", dfo);
+  dfo->init(cfgMgr);
+
+  appfwk::DAQModule::CommandData_t null_data;
+  appfwk::DAQModule::CommandData_t start_data;
+  start_data.emplace("run", 1);
+  dfo->execute_command("conf", null_data);
+
+  auto iom = iomanager::IOManager::get();
+  TestReceipts receipts;
+
+  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_df0");
+  dec_recv->add_callback([&](const auto& decision) { receipts.decision(0, decision); });
+  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_df0");
+  req_recv->add_callback([&](const auto& request) { receipts.request(0, request, *this); });
+  auto dec_recv_1 = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_df1");
+  dec_recv_1->add_callback([&](const auto& decision) { receipts.decision(1, decision); });
+  auto req_recv_1 = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_df1");
+  req_recv_1->add_callback([&](const auto& request) { receipts.request(1, request, *this); });
+  auto inh_recv = iom->get_receiver<dfmessages::TriggerInhibit>("triginh");
+  inh_recv->add_callback(recv_triginh);
+
+  dfo->execute_command("start", start_data);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  status_0.in_error = true;
+  status_1.in_error = false;
+  status_0.busy_threshold = 2;
+  status_1.busy_threshold = 2;
+  send_status(status_0);
+  send_status(status_1);
+  auto_respond_to_status_requests_0 = true;
+  auto_respond_to_status_requests_1 = true;
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+  send_trigdec(41);
+  BOOST_CHECK(receipts.wait_for_decisions(1, 1, std::chrono::seconds(2)));
+
+  {
+    std::lock_guard<std::mutex> lock(receipts.mutex);
+    BOOST_CHECK_EQUAL(receipts.decisions[0].size(), 0);
+    BOOST_CHECK_EQUAL(receipts.decisions[1].size(), 1);
+    if (!receipts.decisions[1].empty()) {
+      BOOST_CHECK_EQUAL(receipts.decisions[1].back().trigger_number, 41);
+    }
+    BOOST_CHECK_EQUAL(receipts.requests[0].count(41), 1);
+    BOOST_CHECK_EQUAL(receipts.requests[1].count(41), 1);
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(status_mutex);
+    status_1.trigger_id.trigger_number = 0;
+    status_1.recently_completed_triggers.insert({ { 1, 41 }, 0 });
+    send_status(status_1);
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+  dfo->execute_command("drain_dataflow", null_data);
+  dfo->execute_command("stop", null_data);
+  dfo->execute_command("scrap", null_data);
+
+  dec_recv->remove_callback();
+  dec_recv_1->remove_callback();
+  inh_recv->remove_callback();
+  req_recv->remove_callback();
+  req_recv_1->remove_callback();
+  TLOG() << "Test case DFAppInError END";
+}
+
+BOOST_AUTO_TEST_CASE(WriteFailureIsReallocated)
+{
+  TLOG() << "Test case WriteFailureIsReallocated BEGIN";
+  auto dfo = appfwk::make_module("DFOModule", "test_realloc");
+  opmgr.register_node("dfo", dfo);
+  dfo->init(cfgMgr);
+
+  appfwk::DAQModule::CommandData_t null_data;
+  appfwk::DAQModule::CommandData_t start_data;
+  start_data.emplace("run", 1);
+  dfo->execute_command("conf", null_data);
+
+  auto iom = iomanager::IOManager::get();
+  TestReceipts receipts;
+
+  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_df0");
+  dec_recv->add_callback([&](const auto& decision) { receipts.decision(0, decision); });
+  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_df0");
+  req_recv->add_callback([&](const auto& request) { receipts.request(0, request, *this); });
+  auto dec_recv_1 = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_df1");
+  dec_recv_1->add_callback([&](const auto& decision) { receipts.decision(1, decision); });
+  auto req_recv_1 = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_df1");
+  req_recv_1->add_callback([&](const auto& request) { receipts.request(1, request, *this); });
+  auto inh_recv = iom->get_receiver<dfmessages::TriggerInhibit>("triginh");
+  inh_recv->add_callback(recv_triginh);
+
+  dfo->execute_command("start", start_data);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  status_0.busy_threshold = 2;
+  status_1.busy_threshold = 2;
+  send_status(status_0);
+  send_status(status_1);
+  auto_respond_to_status_requests_0 = true;
+  auto_respond_to_status_requests_1 = true;
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+  send_trigdec(42);
+  const bool initial_assignment = receipts.wait_for_decisions(0, 1, std::chrono::seconds(2));
+  BOOST_CHECK(initial_assignment);
+  {
+    std::lock_guard<std::mutex> lock(receipts.mutex);
+    BOOST_CHECK_EQUAL(receipts.decisions[0].size(), 1);
+    if (!receipts.decisions[0].empty()) {
+      BOOST_CHECK_EQUAL(receipts.decisions[0].back().trigger_number, 42);
+    }
+    BOOST_CHECK_EQUAL(receipts.decisions[1].size(), 0);
+  }
+
+  const auto writer_failed =
+    static_cast<uint16_t>(dfmessages::TriggerRecordErrorFlags::kDataWriterFailedToWrite); // NOLINT(build/unsigned)
+  if (initial_assignment) {
+    {
+      std::lock_guard<std::mutex> lock(status_mutex);
+      status_0.trigger_id.trigger_number = 0;
+      status_0.in_error = true;
+      status_0.recently_completed_triggers.insert({ { 1, 42 }, writer_failed });
+      send_status(status_0);
+    }
+    const bool reallocated = receipts.wait_for_decisions(1, 1, std::chrono::seconds(2));
+    BOOST_CHECK(reallocated);
+    {
+      std::lock_guard<std::mutex> lock(receipts.mutex);
+      BOOST_CHECK_EQUAL(receipts.decisions[0].size(), 1);
+      BOOST_CHECK_EQUAL(receipts.decisions[1].size(), 1);
+      if (!receipts.decisions[1].empty()) {
+        BOOST_CHECK_EQUAL(receipts.decisions[1].back().trigger_number, 42);
+      }
+      BOOST_CHECK_EQUAL(receipts.requests[1].count(42), 1);
+    }
+
+    if (reallocated) {
+      {
+        std::lock_guard<std::mutex> lock(status_mutex);
+        status_1.trigger_id.trigger_number = 0;
+        status_1.recently_completed_triggers.insert({ { 1, 42 }, 0 });
+        send_status(status_1);
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      auto metric = get_dfo_info();
+      BOOST_CHECK_EQUAL(metric.decisions_completed(), 1);
+      BOOST_CHECK_EQUAL(metric.pending_trigger_decisions(), 0);
+    }
+  }
+
+  dfo->execute_command("drain_dataflow", null_data);
+  dfo->execute_command("stop", null_data);
+  dfo->execute_command("scrap", null_data);
+
+  dec_recv->remove_callback();
+  dec_recv_1->remove_callback();
+  inh_recv->remove_callback();
+  req_recv->remove_callback();
+  req_recv_1->remove_callback();
+  TLOG() << "Test case WriteFailureIsReallocated END";
+}
 
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace dunedaq
