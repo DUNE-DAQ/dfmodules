@@ -291,6 +291,12 @@ BOOST_AUTO_TEST_CASE(NoDuplicateTimeSlices)
   auto data_store_conf_obj = data_store_conf->config_object();
   data_store_conf_obj.set_by_val<std::string>("directory_path", file_path);
 
+  // TimeSlices need the TimeSlice file layout that TP-stream writers are configured with
+  auto layout_conf_obj = data_store_conf->get_file_layout_params()->config_object();
+  layout_conf_obj.set_by_val<std::string>("record_name_prefix", "TimeSlice");
+  layout_conf_obj.set_by_val<int32_t>("digits_for_sequence_number", 0);
+  layout_conf_obj.set_by_val<std::string>("record_header_dataset_name", "TimeSliceHeader");
+
   auto data_store_ptr = make_data_store(data_store_conf->get_type(), data_store_conf->UID(), cfg.cfgMgr, "dwm-01");
 
   dunedaq::daqdataformats::TimeSlice timeslice{ 999, 999 }; // timeslice #, run #
