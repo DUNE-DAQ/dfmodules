@@ -12,59 +12,67 @@
 #ifndef DFMODULES_PLUGINS_HDF5DATASTORE_HPP_
 #define DFMODULES_PLUGINS_HDF5DATASTORE_HPP_
 
-#include "dfmodules/FileDataStoreImpl.hpp"
+#include "dfmodules/FileDataStore.hpp"
+#include "dfmodules/HDF5FileConfig.hpp"
 
-#include "appmodel/DataStoreConf.hpp"
-#include "hdf5libs/HDF5RawDataFile.hpp"
+#include "appmodel/HDF5DataStoreConf.hpp"
+#include "hdf5libs/HDF5Backend.hpp"
+#include "daqdatafilelibs/Backend.hpp"
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace dunedaq::dfmodules {
 
-class HDF5DataStore : public FileDataStoreImpl<hdf5libs::HDF5RawDataFile>
+/**
+ * @brief Writes DUNE DAQ HDF5 files, with hdf5libs' HDF5 backend. Configured with an
+ * appmodel::HDF5DataStoreConf (or a plain DataStoreConf, deprecated).
+ */
+class HDF5DataStore : public FileDataStore
 {
 
 public:
   explicit HDF5DataStore(std::string const& name,
                          std::shared_ptr<appfwk::ConfigurationManager> mcfg,
                          std::string const& writer_name)
-    : FileDataStoreImpl(name, mcfg, writer_name)
-    , m_source_id_geo_id_map{ hdf5libs::HDF5SourceIDHandler::make_source_id_geo_id_map(get_session()) }
+    : FileDataStore(name, mcfg, writer_name)
+    , m_file_layout_parameters{ find_file_layout_parameters() }
   {
   }
 
-  void open_new_file(const std::string& unique_filename) override;
+protected:
+  std::string get_file_name_extension() const override { return "hdf5"; }
+
+  std::unique_ptr<daqdatafilelibs::WriterBackend> make_writer_backend(
+    daqdatafilelibs::RecordType /*record_type*/) override
+  {
+    hdf5libs::HDF5WriterOptions options;
+    options.file_layout_parameters = m_file_layout_parameters; // unset: the standard layout for the record type
+    return std::make_unique<hdf5libs::HDF5WriterBackend>(options);
+  }
 
 private:
-  // Built once from the configuration.
-  const hdf5libs::HDF5SourceIDHandler::source_id_geo_id_map_t m_source_id_geo_id_map;
+  // The HDF5 layout parameters: from HDF5DataStoreConf.hdf5_file_layout_params, else from the deprecated
+  // DataStoreConf.file_layout_params, else none (the standard layout)
+  std::optional<hdf5libs::HDF5FileLayoutParameters> find_file_layout_parameters() const
+  {
+    auto const* hdf5_conf = get_configuration().cast<appmodel::HDF5DataStoreConf>();
+    if (hdf5_conf != nullptr && hdf5_conf->get_hdf5_file_layout_params() != nullptr) {
+      return make_hdf5_file_layout_parameters(*hdf5_conf->get_hdf5_file_layout_params());
+    }
+    if (get_configuration().get_file_layout_params() != nullptr) {
+      ers::warning(DeprecatedDataStoreConfiguration(
+        ERS_HERE,
+        get_name(),
+        "DataStoreConf.file_layout_params is deprecated; use an HDF5DataStoreConf with hdf5_file_layout_params"));
+      return make_hdf5_file_layout_parameters(*get_configuration().get_file_layout_params());
+    }
+    return std::nullopt;
+  }
+
+  const std::optional<hdf5libs::HDF5FileLayoutParameters> m_file_layout_parameters;
 };
-
-inline void
-HDF5DataStore::open_new_file(const std::string& unique_filename)
-{
-
-  // Any exception is wrapped in a FileOperationProblem by FileDataStoreImpl.
-  auto& file_handle{ get_file_handle() };
-  file_handle.reset(new hdf5libs::HDF5RawDataFile(unique_filename,
-                                                  get_run_number(),
-                                                  get_file_index(),
-                                                  get_application_name(),
-                                                  get_configuration().get_file_layout_params(),
-                                                  m_source_id_geo_id_map,
-                                                  get_compression_level(),
-                                                  ".writing",
-                                                  HighFive::File::Excl));
-
-  TLOG_DEBUG(TLVL_BASIC) << get_name() << "Created HDF5 file (" << unique_filename << ").";
-
-  // write attributes that aren't being handled by the HDF5RawDataFile right now
-  file_handle->write_attribute("operational_environment", std::string(get_operational_environment()));
-  file_handle->write_attribute("offline_data_stream", std::string(get_offline_data_stream()));
-  file_handle->write_attribute("run_was_for_test_purposes",
-                               std::string(get_run_is_for_test_purposes() ? "true" : "false"));
-}
 
 } // namespace dunedaq::dfmodules
 

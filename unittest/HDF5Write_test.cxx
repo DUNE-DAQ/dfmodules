@@ -12,21 +12,29 @@
 // We need the actual HDF5DataStore.hpp plugin header so the unit tests can access its exceptions
 #include "../plugins/HDF5DataStore.hpp" // NOLINT(build/include_path)
 
+#include "appmodel/ConfigurationHelper.hpp"
 #include "appmodel/DataStoreConf.hpp"
 #include "appmodel/DataWriterConf.hpp"
 #include "appmodel/DataWriterModule.hpp"
 #include "appmodel/FilenameParams.hpp"
+#include "appmodel/HDF5DataStoreConf.hpp"
 #include "confmodel/DetectorConfig.hpp"
 #include "confmodel/Session.hpp"
 #include "detdataformats/DetID.hpp"
 #include "dfmodules/opmon/DataStore.pb.h"
+#include "hdf5libs/HDF5RawDataFile.hpp"
+#include "hdf5libs/HDF5SourceIDHandler.hpp"
 #include "opmonlib/TestOpMonManager.hpp"
 #include "opmonlib/Utils.hpp"
+#include "daqdatafilelibs/BackendFactory.hpp"
+#include "daqdatafilelibs/SourceIDGeoIDMapUtils.hpp"
 
 #define BOOST_TEST_MODULE HDF5Write_test // NOLINT
 
+#include "boost/date_time/posix_time/posix_time.hpp"
 #include "boost/test/unit_test.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -150,7 +158,7 @@ BOOST_AUTO_TEST_SUITE(HDF5Write_test)
 BOOST_AUTO_TEST_CASE(NullConfiguration)
 {
   BOOST_CHECK_THROW(make_data_store("HDF5DataStore", "dummy", nullptr, "dummy"),
-                    dunedaq::dfmodules::FileDataStoreImplBadConfiguration);
+                    dunedaq::dfmodules::FileDataStoreBadConfiguration);
 }
 
 BOOST_AUTO_TEST_CASE(WriteEventFiles)
@@ -163,7 +171,7 @@ BOOST_AUTO_TEST_CASE(WriteEventFiles)
   const int fragment_size = 10 + sizeof(dunedaq::daqdataformats::FragmentHeader);
 
   // delete any pre-existing files so that we start with a clean slate
-  std::string delete_pattern = "hdf5writetest.*\\.hdf5";
+  std::string delete_pattern = "hdf5writetest.*\\.hdf5(\\.writing)?";
   delete_files_matching_pattern(file_path, delete_pattern);
 
   // create the DataStore
@@ -204,7 +212,7 @@ BOOST_AUTO_TEST_CASE(WriteOneFile)
   const int fragment_size = 10 + sizeof(dunedaq::daqdataformats::FragmentHeader);
 
   // delete any pre-existing files so that we start with a clean slate
-  std::string delete_pattern = "hdf5writetest.*\\.hdf5";
+  std::string delete_pattern = "hdf5writetest.*\\.hdf5(\\.writing)?";
   delete_files_matching_pattern(file_path, delete_pattern);
 
   // create the DataStore
@@ -234,6 +242,151 @@ BOOST_AUTO_TEST_CASE(WriteOneFile)
   BOOST_REQUIRE_EQUAL(file_list.size(), 1);
 }
 
+// The time in the file name and the creation_timestamp attribute come from the same clock reading
+BOOST_AUTO_TEST_CASE(FileNameMatchesCreationTimestamp)
+{
+  std::string file_path(std::filesystem::temp_directory_path());
+  std::string delete_pattern = "hdf5writetest.*\\.hdf5(\\.writing)?";
+  delete_files_matching_pattern(file_path, delete_pattern);
+
+  CfgFixture cfg("test-session-3-1");
+  auto data_writer_conf = cfg.cfgMgr->get_dal<dunedaq::appmodel::DataWriterModule>("dwm-01")->get_configuration();
+  auto data_store_conf = data_writer_conf->get_data_store_params();
+  auto data_store_conf_obj = data_store_conf->config_object();
+  data_store_conf_obj.set_by_val<std::string>("directory_path", file_path);
+  data_store_conf_obj.set_by_val<bool>("disable_unique_filename_suffix", false);
+
+  auto data_store_ptr = make_data_store(data_store_conf->get_type(), data_store_conf->UID(), cfg.cfgMgr, "dwm-01");
+  data_store_ptr->write(create_trigger_record(1, 10 + sizeof(dunedaq::daqdataformats::FragmentHeader), 2));
+  data_store_ptr.reset();
+
+  std::vector<std::string> file_list = get_files_matching_pattern(file_path, delete_pattern);
+  BOOST_REQUIRE_EQUAL(file_list.size(), 1);
+
+  std::smatch match;
+  std::regex timestamp_pattern(".*_([0-9]{8}T[0-9]{6})\\.hdf5$");
+  BOOST_REQUIRE(std::regex_match(file_list[0], match, timestamp_pattern));
+
+  dunedaq::hdf5libs::HDF5RawDataFile file(file_list[0]);
+  auto creation_timestamp_ms = file.get_attribute<uint64_t>("creation_timestamp"); // NOLINT(build/unsigned)
+  std::string expected =
+    boost::posix_time::to_iso_string(boost::posix_time::from_time_t(static_cast<time_t>(creation_timestamp_ms / 1000)));
+  BOOST_REQUIRE_EQUAL(match[1].str(), expected);
+
+  // the run-context attributes come from the metadata
+  auto names = file.get_attribute_names();
+  for (auto const& name : { "operational_environment", "offline_data_stream", "run_was_for_test_purposes" }) {
+    BOOST_REQUIRE(std::find(names.begin(), names.end(), name) != names.end());
+  }
+  file.close();
+
+  delete_files_matching_pattern(file_path, delete_pattern);
+}
+
+// The session's SourceID->GeoID map, from appmodel's ConfigurationHelper, is written into the file
+// (and equals the map the deprecated hdf5libs function gives for the same session)
+BOOST_AUTO_TEST_CASE(GeoIDMapStoredInFile)
+{
+  for (auto const& session_name : { "test-session-3-1", "test-session-5-1", "test-session-5-10" }) {
+    CfgFixture cfg(session_name);
+    auto geo_id_map = dunedaq::appmodel::ConfigurationHelper(cfg.cfgMgr->get_session()).get_source_id_geo_id_map();
+    BOOST_REQUIRE(!geo_id_map.empty());
+    BOOST_REQUIRE(dunedaq::daqdatafilelibs::geo_id_map_to_encoded(geo_id_map) ==
+                  dunedaq::hdf5libs::HDF5SourceIDHandler::make_source_id_geo_id_map(*cfg.cfgMgr->get_session()));
+  }
+
+  std::string file_path(std::filesystem::temp_directory_path());
+  std::string delete_pattern = "hdf5writetest.*\\.hdf5(\\.writing)?";
+  delete_files_matching_pattern(file_path, delete_pattern);
+
+  CfgFixture cfg("test-session-3-1");
+  auto data_writer_conf = cfg.cfgMgr->get_dal<dunedaq::appmodel::DataWriterModule>("dwm-01")->get_configuration();
+  auto data_store_conf = data_writer_conf->get_data_store_params();
+  auto data_store_conf_obj = data_store_conf->config_object();
+  data_store_conf_obj.set_by_val<std::string>("directory_path", file_path);
+
+  auto session_map = dunedaq::appmodel::ConfigurationHelper(cfg.cfgMgr->get_session()).get_source_id_geo_id_map();
+  auto data_store_ptr = make_data_store(data_store_conf->get_type(), data_store_conf->UID(), cfg.cfgMgr, "dwm-01");
+  data_store_ptr->write(create_trigger_record(1, 10 + sizeof(dunedaq::daqdataformats::FragmentHeader), 2));
+  data_store_ptr.reset();
+
+  std::vector<std::string> file_list = get_files_matching_pattern(file_path, delete_pattern);
+  BOOST_REQUIRE_EQUAL(file_list.size(), 1);
+  auto reader = dunedaq::daqdatafilelibs::open_raw_data_file(file_list[0]);
+  BOOST_REQUIRE(reader->get_geo_id_map() == session_map);
+  reader->close();
+
+  delete_files_matching_pattern(file_path, delete_pattern);
+}
+
+// An HDF5DataStoreConf without hdf5_file_layout_params (and no deprecated DataStoreConf layout) uses
+// the standard layout for the record type
+BOOST_AUTO_TEST_CASE(HDF5DataStoreDefaultLayout)
+{
+  std::string file_path(std::filesystem::temp_directory_path());
+  std::string delete_pattern = "hdf5writetest.*\\.hdf5(\\.writing)?";
+  delete_files_matching_pattern(file_path, delete_pattern);
+
+  CfgFixture cfg("test-session-3-1");
+  // reached the way DataWriterModule reaches it (see HDF5DataStoreConfLayout)
+  auto data_writer_conf =
+    cfg.cfgMgr->get_dal<dunedaq::appmodel::DataWriterModule>("dwm-default-layout")->get_configuration();
+  auto data_store_conf = data_writer_conf->get_data_store_params();
+  BOOST_REQUIRE(data_store_conf != nullptr);
+  auto data_store_conf_obj = data_store_conf->config_object();
+  data_store_conf_obj.set_by_val<std::string>("directory_path", file_path);
+  auto hdf5_conf = data_store_conf->cast<dunedaq::appmodel::HDF5DataStoreConf>();
+  BOOST_REQUIRE(hdf5_conf != nullptr);
+  BOOST_REQUIRE(hdf5_conf->get_hdf5_file_layout_params() == nullptr);
+  BOOST_REQUIRE(data_store_conf->get_file_layout_params() == nullptr);
+
+  auto data_store_ptr = make_data_store(data_store_conf->get_type(), data_store_conf->UID(), cfg.cfgMgr, "dwm-01");
+  data_store_ptr->write(create_trigger_record(1, 10 + sizeof(dunedaq::daqdataformats::FragmentHeader), 2));
+  data_store_ptr.reset();
+
+  std::vector<std::string> file_list = get_files_matching_pattern(file_path, "hdf5writetest.*\\.hdf5");
+  BOOST_REQUIRE_EQUAL(file_list.size(), 1);
+  auto reader = dunedaq::daqdatafilelibs::open_raw_data_file(file_list[0]);
+  BOOST_REQUIRE(reader->get_record_type() == dunedaq::daqdatafilelibs::RecordType::kTriggerRecord);
+  BOOST_REQUIRE_EQUAL(reader->get_trigger_record(dunedaq::daqdataformats::RecordID{ 1 }).get_fragments_ref().size(), 2);
+  reader->close();
+
+  delete_files_matching_pattern(file_path, delete_pattern);
+}
+
+// An HDF5DataStoreConf gives the HDF5 layout through hdf5_file_layout_params (here a TimeSlice layout)
+BOOST_AUTO_TEST_CASE(HDF5DataStoreConfLayout)
+{
+  std::string file_path(std::filesystem::temp_directory_path());
+  std::string delete_pattern = "hdf5writetest.*\\.hdf5(\\.writing)?";
+  delete_files_matching_pattern(file_path, delete_pattern);
+
+  CfgFixture cfg("test-session-3-1");
+  // reached the way DataWriterModule reaches it, through its DataWriterConf; the directory_path change has to come
+  // before anything reads the object's attributes (conffwk DAL objects cache them)
+  auto data_writer_conf = cfg.cfgMgr->get_dal<dunedaq::appmodel::DataWriterModule>("dwm-ts")->get_configuration();
+  auto data_store_conf = data_writer_conf->get_data_store_params();
+  BOOST_REQUIRE(data_store_conf != nullptr);
+  auto data_store_conf_obj = data_store_conf->config_object();
+  data_store_conf_obj.set_by_val<std::string>("directory_path", file_path);
+  BOOST_REQUIRE(data_store_conf->cast<dunedaq::appmodel::HDF5DataStoreConf>() != nullptr);
+
+  auto data_store_ptr = make_data_store(data_store_conf->get_type(), data_store_conf->UID(), cfg.cfgMgr, "dwm-01");
+  dunedaq::daqdataformats::TimeSlice timeslice{ 77, 999 }; // timeslice #, run #
+  data_store_ptr->write(timeslice);
+  data_store_ptr.reset();
+
+  std::vector<std::string> file_list = get_files_matching_pattern(file_path, "hdf5writetest.*\\.hdf5");
+  BOOST_REQUIRE_EQUAL(file_list.size(), 1);
+  auto reader = dunedaq::daqdatafilelibs::open_raw_data_file(file_list[0]);
+  BOOST_REQUIRE(reader->get_record_type() == dunedaq::daqdatafilelibs::RecordType::kTimeSlice);
+  BOOST_REQUIRE(reader->contains(dunedaq::daqdataformats::RecordID{ 77 }));
+  BOOST_REQUIRE_EQUAL(reader->get_metadata().run_number, 0); // prepare_for_run wasn't called
+  reader->close();
+
+  delete_files_matching_pattern(file_path, delete_pattern);
+}
+
 BOOST_AUTO_TEST_CASE(CheckWritingSuffix)
 {
   std::string file_path(std::filesystem::temp_directory_path());
@@ -244,7 +397,7 @@ BOOST_AUTO_TEST_CASE(CheckWritingSuffix)
   const int fragment_size = 10 + sizeof(dunedaq::daqdataformats::FragmentHeader);
 
   // delete any pre-existing files so that we start with a clean slate
-  std::string delete_pattern = "hdf5writetest.*\\.hdf5";
+  std::string delete_pattern = "hdf5writetest.*\\.hdf5(\\.writing)?";
   delete_files_matching_pattern(file_path, delete_pattern);
 
   // create the DataStore
@@ -290,6 +443,12 @@ BOOST_AUTO_TEST_CASE(NoDuplicateTimeSlices)
 
   auto data_store_conf_obj = data_store_conf->config_object();
   data_store_conf_obj.set_by_val<std::string>("directory_path", file_path);
+
+  // TimeSlices need the TimeSlice file layout that TP-stream writers are configured with
+  auto layout_conf_obj = data_store_conf->get_file_layout_params()->config_object();
+  layout_conf_obj.set_by_val<std::string>("record_name_prefix", "TimeSlice");
+  layout_conf_obj.set_by_val<int32_t>("digits_for_sequence_number", 0);
+  layout_conf_obj.set_by_val<std::string>("record_header_dataset_name", "TimeSliceHeader");
 
   auto data_store_ptr = make_data_store(data_store_conf->get_type(), data_store_conf->UID(), cfg.cfgMgr, "dwm-01");
 
@@ -347,7 +506,7 @@ BOOST_AUTO_TEST_CASE(FileSizeLimitResultsInMultipleFiles)
   // So, 15 TRs would give 7,500,000 bytes total.
 
   // delete any pre-existing files so that we start with a clean slate
-  std::string delete_pattern = "hdf5writetest.*\\.hdf5";
+  std::string delete_pattern = "hdf5writetest.*\\.hdf5(\\.writing)?";
   delete_files_matching_pattern(file_path, delete_pattern);
 
   // create the DataStore
@@ -391,7 +550,7 @@ BOOST_AUTO_TEST_CASE(SmallFileSizeLimitDataBlockListWrite)
   // 5 APAs times 100000 bytes per fragment gives 500,000 bytes per TR
 
   // delete any pre-existing files so that we start with a clean slate
-  std::string delete_pattern = "hdf5writetest.*\\.hdf5";
+  std::string delete_pattern = "hdf5writetest.*\\.hdf5(\\.writing)?";
   delete_files_matching_pattern(file_path, delete_pattern);
 
   // create the DataStore
@@ -476,9 +635,9 @@ check_opmon_counters_over_runs_and_rollovers(const std::string& mode, size_t max
 
   auto collect = [&]() {
     opmgr.collect();
-    auto entries = opmgr.get_backend_facility()->get_entries(std::regex(".*FileDataStoreImplInfo"));
+    auto entries = opmgr.get_backend_facility()->get_entries(std::regex(".*FileDataStoreInfo"));
     BOOST_REQUIRE_EQUAL(entries.size(), 1);
-    return dunedaq::opmonlib::from_entry<dunedaq::dfmodules::opmon::FileDataStoreImplInfo>(entries.front());
+    return dunedaq::opmonlib::from_entry<dunedaq::dfmodules::opmon::FileDataStoreInfo>(entries.front());
   };
   collect(); // Start from zero.
 
