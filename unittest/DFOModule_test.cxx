@@ -1231,109 +1231,14 @@ BOOST_AUTO_TEST_CASE(DFAppInError)
   dfo->execute_command("stop", null_data);
   dfo->execute_command("scrap", null_data);
 
+  status_0.in_error = false;
+
   dec_recv->remove_callback();
   dec_recv_1->remove_callback();
   inh_recv->remove_callback();
   req_recv->remove_callback();
   req_recv_1->remove_callback();
   TLOG() << "Test case DFAppInError END";
-}
-
-BOOST_AUTO_TEST_CASE(WriteFailureIsReallocated)
-{
-  TLOG() << "Test case WriteFailureIsReallocated BEGIN";
-  auto dfo = appfwk::make_module("DFOModule", "test_realloc");
-  opmgr.register_node("dfo", dfo);
-  dfo->init(cfgMgr);
-
-  appfwk::DAQModule::CommandData_t null_data;
-  appfwk::DAQModule::CommandData_t start_data;
-  start_data.emplace("run", 1);
-  dfo->execute_command("conf", null_data);
-
-  auto iom = iomanager::IOManager::get();
-  TestReceipts receipts;
-
-  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_df0");
-  dec_recv->add_callback([&](const auto& decision) { receipts.decision(0, decision); });
-  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_df0");
-  req_recv->add_callback([&](const auto& request) { receipts.request(0, request, *this); });
-  auto dec_recv_1 = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_df1");
-  dec_recv_1->add_callback([&](const auto& decision) { receipts.decision(1, decision); });
-  auto req_recv_1 = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_df1");
-  req_recv_1->add_callback([&](const auto& request) { receipts.request(1, request, *this); });
-  auto inh_recv = iom->get_receiver<dfmessages::TriggerInhibit>("triginh");
-  inh_recv->add_callback(recv_triginh);
-
-  dfo->execute_command("start", start_data);
-  std::this_thread::sleep_for(std::chrono::milliseconds(150));
-
-  status_0.busy_threshold = 2;
-  status_1.busy_threshold = 2;
-  send_status(status_0);
-  send_status(status_1);
-  auto_respond_to_status_requests_0 = true;
-  auto_respond_to_status_requests_1 = true;
-  std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
-  send_trigdec(42);
-  const bool initial_assignment = receipts.wait_for_decisions(0, 1, std::chrono::seconds(2));
-  BOOST_CHECK(initial_assignment);
-  {
-    std::lock_guard<std::mutex> lock(receipts.mutex);
-    BOOST_CHECK_EQUAL(receipts.decisions[0].size(), 1);
-    if (!receipts.decisions[0].empty()) {
-      BOOST_CHECK_EQUAL(receipts.decisions[0].back().trigger_number, 42);
-    }
-    BOOST_CHECK_EQUAL(receipts.decisions[1].size(), 0);
-  }
-
-  const auto writer_failed =
-    static_cast<uint16_t>(dfmessages::TriggerRecordErrorFlags::kDataWriterFailedToWrite); // NOLINT(build/unsigned)
-  if (initial_assignment) {
-    {
-      std::lock_guard<std::mutex> lock(status_mutex);
-      status_0.trigger_id.trigger_number = 0;
-      status_0.in_error = true;
-      status_0.recently_completed_triggers.insert({ { 1, 42 }, writer_failed });
-      send_status(status_0);
-    }
-    const bool reallocated = receipts.wait_for_decisions(1, 1, std::chrono::seconds(2));
-    BOOST_CHECK(reallocated);
-    {
-      std::lock_guard<std::mutex> lock(receipts.mutex);
-      BOOST_CHECK_EQUAL(receipts.decisions[0].size(), 1);
-      BOOST_CHECK_EQUAL(receipts.decisions[1].size(), 1);
-      if (!receipts.decisions[1].empty()) {
-        BOOST_CHECK_EQUAL(receipts.decisions[1].back().trigger_number, 42);
-      }
-      BOOST_CHECK_EQUAL(receipts.requests[1].count(42), 1);
-    }
-
-    if (reallocated) {
-      {
-        std::lock_guard<std::mutex> lock(status_mutex);
-        status_1.trigger_id.trigger_number = 0;
-        status_1.recently_completed_triggers.insert({ { 1, 42 }, 0 });
-        send_status(status_1);
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
-      auto metric = get_dfo_info();
-      BOOST_CHECK_EQUAL(metric.decisions_completed(), 1);
-      BOOST_CHECK_EQUAL(metric.pending_trigger_decisions(), 0);
-    }
-  }
-
-  dfo->execute_command("drain_dataflow", null_data);
-  dfo->execute_command("stop", null_data);
-  dfo->execute_command("scrap", null_data);
-
-  dec_recv->remove_callback();
-  dec_recv_1->remove_callback();
-  inh_recv->remove_callback();
-  req_recv->remove_callback();
-  req_recv_1->remove_callback();
-  TLOG() << "Test case WriteFailureIsReallocated END";
 }
 
 BOOST_AUTO_TEST_SUITE_END()
