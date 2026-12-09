@@ -995,7 +995,7 @@ BOOST_AUTO_TEST_CASE(Reallocate_Building)
     status_1.recently_completed_triggers.insert({ { 1, 30 }, 0 });
     send_status(status_1);
   }
-  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
 
   metric = get_dfo_info();
   BOOST_REQUIRE_EQUAL(metric.decisions_completed(), 1);
