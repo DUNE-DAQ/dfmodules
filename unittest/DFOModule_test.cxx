@@ -148,13 +148,13 @@ recv_trigdec_df1(const dfmessages::TriggerDecision& decision)
 }
 
 void
-send_trigdec(dfmessages::trigger_number_t trigger_number, bool different_run = false)
+send_trigdec(dfmessages::trigger_number_t trigger_number, bool different_run = false, uint64_t trigger_type = 1)
 {
   dunedaq::dfmessages::TriggerDecision td;
   td.trigger_number = trigger_number;
   td.run_number = different_run ? 2 : 1;
   td.trigger_timestamp = 1;
-  td.trigger_type = 1;
+  td.trigger_type = trigger_type;
   td.readout_type = dunedaq::dfmessages::ReadoutType::kLocalized;
   auto iom = iomanager::IOManager::get();
   TLOG() << "Sending TriggerDecision with trigger number " << trigger_number << " to DFO";
@@ -1053,6 +1053,150 @@ struct TestReceipts
   std::array<std::vector<dfmessages::TriggerDecision>, 2> decisions;
   std::array<std::set<dfmessages::trigger_number_t>, 2> requests;
 };
+
+BOOST_AUTO_TEST_CASE(CompletionMonitoring)
+{
+  auto dfo = appfwk::make_module("DFOModule", "test");
+  opmgr.register_node("dfo", dfo);
+  dfo->init(cfgMgr);
+
+  appfwk::DAQModule::CommandData_t null_data;
+  appfwk::DAQModule::CommandData_t start_data;
+  start_data.emplace("run", 1);
+  dfo->execute_command("conf", null_data);
+
+  auto iom = iomanager::IOManager::get();
+  TestReceipts receipts;
+  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_df0");
+  dec_recv->add_callback([&](const auto& decision) { receipts.decision(0, decision); });
+  auto req_recv = iom->get_receiver<dfmessages::DataflowStatusRequest>("df_status_request_df0");
+  req_recv->add_callback([&](const auto& request) { receipts.request(0, request, *this); });
+  auto inh_recv = iom->get_receiver<dfmessages::TriggerInhibit>("triginh");
+  inh_recv->add_callback(recv_triginh);
+
+  dfo->execute_command("start", start_data);
+  status_0.busy_threshold = 2;
+  auto_respond_to_status_requests_0 = true;
+  send_status(status_0);
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+  struct MonitoringSnapshot
+  {
+    dfmodules::opmon::DFOInfo dfo;
+    std::map<std::string, dfmodules::opmon::TriggerInfo> by_type;
+    std::vector<dfmodules::opmon::TRCompleteInfo> completions;
+  };
+  auto collect_monitoring = [&]() {
+    opmgr.collect();
+    auto entries = opmgr.get_backend_facility()->get_entries(std::regex(".*(DFOInfo|TriggerInfo|TRCompleteInfo)"));
+    MonitoringSnapshot snapshot;
+    size_t dfo_count = 0;
+    for (const auto& entry : entries) {
+      if (entry.measurement().ends_with("DFOInfo")) {
+        snapshot.dfo = opmonlib::from_entry<dfmodules::opmon::DFOInfo>(entry);
+        ++dfo_count;
+      } else if (entry.measurement().ends_with("TriggerInfo")) {
+        BOOST_REQUIRE_EQUAL(entry.custom_origin().count("type"), 1);
+        snapshot.by_type.emplace(entry.custom_origin().at("type"),
+                                 opmonlib::from_entry<dfmodules::opmon::TriggerInfo>(entry));
+      } else {
+        snapshot.completions.push_back(opmonlib::from_entry<dfmodules::opmon::TRCompleteInfo>(entry));
+      }
+    }
+    BOOST_REQUIRE_EQUAL(dfo_count, 1);
+    return snapshot;
+  };
+  auto check_trigger_info = [&](const MonitoringSnapshot& snapshot,
+                                uint64_t received_unknown,
+                                uint64_t completed_unknown,
+                                uint64_t failed_unknown,
+                                uint64_t received_timing,
+                                uint64_t completed_timing,
+                                uint64_t failed_timing) {
+    BOOST_REQUIRE_EQUAL(snapshot.by_type.size(), 2);
+    const auto unknown =
+      trgdataformats::trigger_candidate_type_to_string(trgdataformats::TriggerCandidateData::Type::kUnknown);
+    const auto timing =
+      trgdataformats::trigger_candidate_type_to_string(trgdataformats::TriggerCandidateData::Type::kTiming);
+    BOOST_REQUIRE_EQUAL(snapshot.by_type.count(unknown), 1);
+    BOOST_REQUIRE_EQUAL(snapshot.by_type.count(timing), 1);
+    BOOST_CHECK_EQUAL(snapshot.by_type.at(unknown).received(), received_unknown);
+    BOOST_CHECK_EQUAL(snapshot.by_type.at(unknown).completed(), completed_unknown);
+    BOOST_CHECK_EQUAL(snapshot.by_type.at(unknown).failed(), failed_unknown);
+    BOOST_CHECK_EQUAL(snapshot.by_type.at(timing).received(), received_timing);
+    BOOST_CHECK_EQUAL(snapshot.by_type.at(timing).completed(), completed_timing);
+    BOOST_CHECK_EQUAL(snapshot.by_type.at(timing).failed(), failed_timing);
+  };
+  auto check_completion = [&](const MonitoringSnapshot& snapshot, uint64_t number, uint64_t type, uint32_t flags) {
+    BOOST_REQUIRE_EQUAL(snapshot.completions.size(), 1);
+    const auto& info = snapshot.completions.front();
+    BOOST_CHECK_EQUAL(info.tr_number(), number);
+    BOOST_CHECK_EQUAL(info.run_number(), 1);
+    BOOST_CHECK_EQUAL(info.trigger_type(), type);
+    BOOST_CHECK_EQUAL(info.error_flags(), flags);
+    BOOST_CHECK_GT(info.completion_time(), 0);
+  };
+
+  send_trigdec(70, false, 3);
+  BOOST_REQUIRE(receipts.wait_for_decisions(0, 1, std::chrono::seconds(2)));
+  auto snapshot = collect_monitoring();
+  BOOST_CHECK_EQUAL(snapshot.dfo.decisions_received(), 1);
+  BOOST_CHECK_EQUAL(snapshot.dfo.decisions_completed(), 0);
+  BOOST_CHECK_EQUAL(snapshot.dfo.decisions_failed(), 0);
+  BOOST_CHECK(snapshot.completions.empty());
+  check_trigger_info(snapshot, 1, 0, 0, 1, 0, 0);
+
+  {
+    std::lock_guard<std::mutex> lock(status_mutex);
+    status_0.recently_completed_triggers.insert({ { 1, 70 }, 0 });
+    send_status(status_0);
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  snapshot = collect_monitoring();
+  BOOST_CHECK_EQUAL(snapshot.dfo.decisions_completed(), 1);
+  BOOST_CHECK_EQUAL(snapshot.dfo.decisions_failed(), 0);
+  check_trigger_info(snapshot, 0, 1, 0, 0, 1, 0);
+  check_completion(snapshot, 70, 3, 0);
+
+  {
+    std::lock_guard<std::mutex> lock(status_mutex);
+    status_0.recently_completed_triggers.clear();
+  }
+  send_trigdec(71, false, 2);
+  BOOST_REQUIRE(receipts.wait_for_decisions(0, 2, std::chrono::seconds(2)));
+  constexpr auto flags = static_cast<uint16_t>(dfmessages::TriggerRecordErrorFlags::kTRBTimeout) |
+                         static_cast<uint16_t>(dfmessages::TriggerRecordErrorFlags::kDataWriterFailedToWrite);
+  {
+    std::lock_guard<std::mutex> lock(status_mutex);
+    status_0.recently_completed_triggers.insert({ { 1, 71 }, flags });
+    send_status(status_0);
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  snapshot = collect_monitoring();
+  BOOST_CHECK_EQUAL(snapshot.dfo.decisions_received(), 1);
+  BOOST_CHECK_EQUAL(snapshot.dfo.decisions_completed(), 1);
+  BOOST_CHECK_EQUAL(snapshot.dfo.decisions_failed(), 1);
+  check_trigger_info(snapshot, 0, 0, 0, 1, 1, 1);
+  check_completion(snapshot, 71, 2, flags);
+
+  {
+    std::lock_guard<std::mutex> lock(status_mutex);
+    send_status(status_0);
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  snapshot = collect_monitoring();
+  BOOST_CHECK_EQUAL(snapshot.dfo.decisions_completed(), 0);
+  BOOST_CHECK_EQUAL(snapshot.dfo.decisions_failed(), 0);
+  check_trigger_info(snapshot, 0, 0, 0, 0, 0, 0);
+  BOOST_CHECK(snapshot.completions.empty());
+
+  dfo->execute_command("drain_dataflow", null_data);
+  dfo->execute_command("stop", null_data);
+  dfo->execute_command("scrap", null_data);
+  dec_recv->remove_callback();
+  req_recv->remove_callback();
+  inh_recv->remove_callback();
+}
 
 BOOST_AUTO_TEST_CASE(Reallocate_Writing)
 {

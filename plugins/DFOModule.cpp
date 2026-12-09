@@ -362,6 +362,7 @@ DFOModule::generate_opmon_data()
   info.set_decisions_sent(m_sent_decisions.exchange(0));
   info.set_decisions_received(m_received_decisions.exchange(0));
   info.set_decisions_completed(m_completed_decisions.exchange(0));
+  info.set_decisions_failed(m_failed_decisions.exchange(0));
   info.set_waiting_for_decision(m_waiting_for_decision.exchange(0));
   info.set_deciding_destination(m_deciding_destination.exchange(0));
   info.set_forwarding_decision(m_forwarding_decision.exchange(0));
@@ -374,6 +375,7 @@ DFOModule::generate_opmon_data()
     opmon::TriggerInfo ti;
     ti.set_received(counts.received.exchange(0));
     ti.set_completed(counts.completed.exchange(0));
+    ti.set_failed(counts.failed.exchange(0));
     auto name = dunedaq::trgdataformats::trigger_candidate_type_to_string(type);
     publish(std::move(ti), { { "type", name } });
   }
@@ -594,17 +596,13 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
           m_assigned_trigger_decisions[trigger]->connection_name == status.decision_destination) {
         auto const& decision = m_assigned_trigger_decisions[trigger]->decision;
         if (error_flags != 0) {
-          // Potential error handling
-          if (error_flags & static_cast<uint16_t>( // NOLINT(build/unsigned)
-                              dfmessages::TriggerRecordErrorFlags::kDataWriterFailedToWrite)) {
-            auto decision = reallocate_trigger_decision(trigger, m_assigned_trigger_decisions[trigger], guard);
-            if (decision) {
-              triggers_to_reallocate.push_back(*decision);
-            }
-            continue;
-          }
+          ++m_failed_decisions;
         }
         ++m_completed_decisions;
+        for(const auto t : DFOTriggerCounter::unpack_types(decision.trigger_type)) {
+          get_trigger_counter(t).completed++;
+          get_trigger_counter(t).failed += (error_flags != 0);
+        }
         auto td_duration = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
                                                                                  m_decision_received_times[trigger]);
 
@@ -613,6 +611,7 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
         i.set_tr_number(decision.trigger_number);
         i.set_run_number(decision.run_number);
         i.set_trigger_type(decision.trigger_type);
+        i.set_error_flags(static_cast<uint32_t>(error_flags));
         publish(std::move(i), {}, opmonlib::to_level(opmonlib::EntryOpMonLevel::kEventDriven));
       }
       m_statuses_for_trigger.erase(trigger);
