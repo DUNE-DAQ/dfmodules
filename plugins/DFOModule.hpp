@@ -92,9 +92,18 @@ ERS_DECLARE_ISSUE_BASE(dfmodules,
 ERS_DECLARE_ISSUE_BASE(dfmodules,
                        DataflowStatusInError,
                        appfwk::GeneralDAQModuleIssue,
-                       "DataflowStatus for " << app << " is in error",
+                       "DataflowStatus reports error condition for " << app,
                        ((std::string)name),
                        ((std::string)app))
+
+ERS_DECLARE_ISSUE_BASE(dfmodules,
+                       TriggerRecordErrorFlagsSet,
+                       appfwk::GeneralDAQModuleIssue,
+                       "DataflowStatus completion for trigger " << trigger_number << " from " << app
+                                                                << " reports error flags: " << std::hex << std::showbase
+                                                                << error_flags,
+                       ((std::string)name),
+                       ((uint32_t)trigger_number)((std::string)app)((uint16_t)error_flags)) // NOLINT(build/unsigned)
 
 ERS_DECLARE_ISSUE_BASE(dfmodules,
                        StaleDataflowStatus,

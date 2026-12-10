@@ -501,6 +501,7 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
   {
     std::unique_lock<std::mutex> guard(m_status_mutex);
     m_received_statuses.insert(status.decision_destination);
+    bool already_in_error = false;
     // Update or create entry for this dataflow app
     auto it = m_dataflow_statuses.find(status.decision_destination);
     if (it != m_dataflow_statuses.end()) {
@@ -521,6 +522,7 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
         }
       }
 
+      already_in_error = it->second->status.in_error;
       it->second->update(status);
     } else {
       if (status.trigger_id.run_number != m_run_number) {
@@ -535,7 +537,7 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
         std::make_shared<ReceivedDataflowStatus>(status, m_dataflow_status_timeout);
     }
 
-    if (status.in_error) {
+    if (status.in_error && !already_in_error) {
       ers::error(DataflowStatusInError(ERS_HERE, get_name(), status.decision_destination));
     }
 
@@ -596,6 +598,8 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
           m_assigned_trigger_decisions[trigger]->connection_name == status.decision_destination) {
         auto const& decision = m_assigned_trigger_decisions[trigger]->decision;
         if (error_flags != 0) {
+          ers::error(TriggerRecordErrorFlagsSet(
+            ERS_HERE, get_name(), trigger.trigger_number, status.decision_destination, error_flags));
           ++m_failed_decisions;
         }
         ++m_completed_decisions;
