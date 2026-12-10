@@ -75,6 +75,11 @@ triggerprimitive_frag_params = {
     "min_size_bytes": 72,
     "max_size_bytes": 144,
 }
+required_logfile_problems = {
+    "dfo-01": [
+        r"DataflowStatus completion for trigger \d+ from trigger_decision_df-01 reports error flags: 0x8"
+    ],
+}
 ignored_logfile_problems = {
     "-controller": [
         "Worker with pid \\d+ was terminated due to signal 1",
@@ -173,7 +178,7 @@ def test_log_files(run_dunerc):
     if check_for_logfile_errors:
         # Check that there are no warnings or errors in the log files
         assert log_file_checks.logs_are_error_free(
-            run_dunerc.log_files, True, True, ignored_logfile_problems,
+            run_dunerc.log_files, True, True, ignored_logfile_problems, required_logfile_problems,
             verbosity_helper=run_dunerc.verbosity_helper
         )
 
