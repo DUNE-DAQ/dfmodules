@@ -599,8 +599,8 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
           ++m_failed_decisions;
         }
         ++m_completed_decisions;
-        for(const auto t : DFOTriggerCounter::unpack_types(decision.trigger_type)) {
-          get_trigger_counter(t).completed++;
+        for (const auto t : DFOTriggerCounter::unpack_types(decision.trigger_type)) {
+          get_trigger_counter(t).completed++; // NOLINT(runtime/increment_decrement)
           get_trigger_counter(t).failed += (error_flags != 0);
         }
         auto td_duration = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
@@ -611,7 +611,7 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
         i.set_tr_number(decision.trigger_number);
         i.set_run_number(decision.run_number);
         i.set_trigger_type(decision.trigger_type);
-        i.set_error_flags(static_cast<uint32_t>(error_flags));
+        i.set_error_flags(static_cast<uint32_t>(error_flags)); // NOLINT(build/unsigned)
         publish(std::move(i), {}, opmonlib::to_level(opmonlib::EntryOpMonLevel::kEventDriven));
       }
       m_statuses_for_trigger.erase(trigger);

@@ -148,7 +148,9 @@ recv_trigdec_df1(const dfmessages::TriggerDecision& decision)
 }
 
 void
-send_trigdec(dfmessages::trigger_number_t trigger_number, bool different_run = false, uint64_t trigger_type = 1)
+send_trigdec(dfmessages::trigger_number_t trigger_number,
+             bool different_run = false,
+             uint64_t trigger_type = 1) // NOLINT(build/unsigned)
 {
   dunedaq::dfmessages::TriggerDecision td;
   td.trigger_number = trigger_number;
@@ -1020,7 +1022,7 @@ struct TestReceipts
   void decision(size_t app, const dfmessages::TriggerDecision& decision)
   {
     std::lock_guard<std::mutex> lock(mutex);
-    decisions[app].push_back(decision);
+    decisions.at(app).push_back(decision);
     changed.notify_all();
   }
 
@@ -1028,7 +1030,7 @@ struct TestReceipts
   {
     {
       std::lock_guard<std::mutex> lock(mutex);
-      requests[app].insert(request.trigger_id.trigger_number);
+      requests.at(app).insert(request.trigger_id.trigger_number);
       changed.notify_all();
     }
     const auto& enabled =
@@ -1045,7 +1047,7 @@ struct TestReceipts
   bool wait_for_decisions(size_t app, size_t count, std::chrono::milliseconds timeout)
   {
     std::unique_lock<std::mutex> lock(mutex);
-    return changed.wait_for(lock, timeout, [&] { return decisions[app].size() >= count; });
+    return changed.wait_for(lock, timeout, [&] { return decisions.at(app).size() >= count; });
   }
 
   std::mutex mutex;
@@ -1107,12 +1109,12 @@ BOOST_AUTO_TEST_CASE(CompletionMonitoring)
     return snapshot;
   };
   auto check_trigger_info = [&](const MonitoringSnapshot& snapshot,
-                                uint64_t received_unknown,
-                                uint64_t completed_unknown,
-                                uint64_t failed_unknown,
-                                uint64_t received_timing,
-                                uint64_t completed_timing,
-                                uint64_t failed_timing) {
+                                uint64_t received_unknown,  // NOLINT(build/unsigned)
+                                uint64_t completed_unknown, // NOLINT(build/unsigned)
+                                uint64_t failed_unknown,    // NOLINT(build/unsigned)
+                                uint64_t received_timing,   // NOLINT(build/unsigned)
+                                uint64_t completed_timing,  // NOLINT(build/unsigned)
+                                uint64_t failed_timing) {   // NOLINT(build/unsigned)
     BOOST_REQUIRE_EQUAL(snapshot.by_type.size(), 2);
     const auto unknown =
       trgdataformats::trigger_candidate_type_to_string(trgdataformats::TriggerCandidateData::Type::kUnknown);
@@ -1127,15 +1129,16 @@ BOOST_AUTO_TEST_CASE(CompletionMonitoring)
     BOOST_CHECK_EQUAL(snapshot.by_type.at(timing).completed(), completed_timing);
     BOOST_CHECK_EQUAL(snapshot.by_type.at(timing).failed(), failed_timing);
   };
-  auto check_completion = [&](const MonitoringSnapshot& snapshot, uint64_t number, uint64_t type, uint32_t flags) {
-    BOOST_REQUIRE_EQUAL(snapshot.completions.size(), 1);
-    const auto& info = snapshot.completions.front();
-    BOOST_CHECK_EQUAL(info.tr_number(), number);
-    BOOST_CHECK_EQUAL(info.run_number(), 1);
-    BOOST_CHECK_EQUAL(info.trigger_type(), type);
-    BOOST_CHECK_EQUAL(info.error_flags(), flags);
-    BOOST_CHECK_GT(info.completion_time(), 0);
-  };
+  auto check_completion =
+    [&](const MonitoringSnapshot& snapshot, uint64_t number, uint64_t type, uint32_t flags) { // NOLINT(build/unsigned)
+      BOOST_REQUIRE_EQUAL(snapshot.completions.size(), 1);
+      const auto& info = snapshot.completions.front();
+      BOOST_CHECK_EQUAL(info.tr_number(), number);
+      BOOST_CHECK_EQUAL(info.run_number(), 1);
+      BOOST_CHECK_EQUAL(info.trigger_type(), type);
+      BOOST_CHECK_EQUAL(info.error_flags(), flags);
+      BOOST_CHECK_GT(info.completion_time(), 0);
+    };
 
   send_trigdec(70, false, 3);
   BOOST_REQUIRE(receipts.wait_for_decisions(0, 1, std::chrono::seconds(2)));
@@ -1164,8 +1167,9 @@ BOOST_AUTO_TEST_CASE(CompletionMonitoring)
   }
   send_trigdec(71, false, 2);
   BOOST_REQUIRE(receipts.wait_for_decisions(0, 2, std::chrono::seconds(2)));
-  constexpr auto flags = static_cast<uint16_t>(dfmessages::TriggerRecordErrorFlags::kTRBTimeout) |
-                         static_cast<uint16_t>(dfmessages::TriggerRecordErrorFlags::kDataWriterFailedToWrite);
+  constexpr auto flags =
+    static_cast<uint16_t>(dfmessages::TriggerRecordErrorFlags::kTRBTimeout) |             // NOLINT(build/unsigned)
+    static_cast<uint16_t>(dfmessages::TriggerRecordErrorFlags::kDataWriterFailedToWrite); // NOLINT(build/unsigned)
   {
     std::lock_guard<std::mutex> lock(status_mutex);
     status_0.recently_completed_triggers.insert({ { 1, 71 }, flags });

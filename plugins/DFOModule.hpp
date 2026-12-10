@@ -212,7 +212,7 @@ private:
   std::atomic<uint64_t> m_sent_decisions{ 0 };        // NOLINT (build/unsigned)
   std::atomic<uint64_t> m_received_decisions{ 0 };    // NOLINT (build/unsigned)
   std::atomic<uint64_t> m_completed_decisions{ 0 };   // NOLINT(build/unsigned)
-  std::atomic<uint64_t> m_failed_decisions{ 0 };   // NOLINT(build/unsigned)
+  std::atomic<uint64_t> m_failed_decisions{ 0 };      // NOLINT(build/unsigned)
   std::atomic<uint64_t> m_waiting_for_decision{ 0 };  // NOLINT (build/unsigned)
   std::atomic<uint64_t> m_deciding_destination{ 0 };  // NOLINT (build/unsigned)
   std::atomic<uint64_t> m_forwarding_decision{ 0 };   // NOLINT (build/unsigned)
