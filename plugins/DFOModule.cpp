@@ -266,7 +266,7 @@ DFOModule::receive_trigger_decision(const dfmessages::TriggerDecision& decision)
                                         << decision.trigger_number << ", which has already been completed";
       return;
     }
-    // Don't update, in case this is a re-issued TD
+    // Don't update existing entries, in case this is a re-issued TD
     if (!m_decision_received_times.count(trigger_id)) {
       m_decision_received_times[trigger_id] = decision_received;
     }
@@ -362,6 +362,7 @@ DFOModule::generate_opmon_data()
   info.set_decisions_sent(m_sent_decisions.exchange(0));
   info.set_decisions_received(m_received_decisions.exchange(0));
   info.set_decisions_completed(m_completed_decisions.exchange(0));
+  info.set_decisions_failed(m_failed_decisions.exchange(0));
   info.set_waiting_for_decision(m_waiting_for_decision.exchange(0));
   info.set_deciding_destination(m_deciding_destination.exchange(0));
   info.set_forwarding_decision(m_forwarding_decision.exchange(0));
@@ -374,6 +375,7 @@ DFOModule::generate_opmon_data()
     opmon::TriggerInfo ti;
     ti.set_received(counts.received.exchange(0));
     ti.set_completed(counts.completed.exchange(0));
+    ti.set_failed(counts.failed.exchange(0));
     auto name = dunedaq::trgdataformats::trigger_candidate_type_to_string(type);
     publish(std::move(ti), { { "type", name } });
   }
@@ -495,9 +497,11 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
                               << " for trigger_number " << status.trigger_id.trigger_number << " in run "
                               << status.trigger_id.run_number << " (current run is " << m_run_number << ")";
 
+  std::vector<dfmessages::TriggerDecision> triggers_to_reallocate;
   {
-    std::lock_guard<std::mutex> guard(m_status_mutex);
+    std::unique_lock<std::mutex> guard(m_status_mutex);
     m_received_statuses.insert(status.decision_destination);
+    bool already_in_error = false;
     // Update or create entry for this dataflow app
     auto it = m_dataflow_statuses.find(status.decision_destination);
     if (it != m_dataflow_statuses.end()) {
@@ -518,6 +522,7 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
         }
       }
 
+      already_in_error = it->second->status.in_error;
       it->second->update(status);
     } else {
       if (status.trigger_id.run_number != m_run_number) {
@@ -530,6 +535,10 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
       }
       m_dataflow_statuses[status.decision_destination] =
         std::make_shared<ReceivedDataflowStatus>(status, m_dataflow_status_timeout);
+    }
+
+    if (status.in_error && !already_in_error) {
+      ers::error(DataflowStatusInError(ERS_HERE, get_name(), status.decision_destination));
     }
 
     if (status.trigger_id.trigger_number != 0) {
@@ -584,18 +593,29 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
       }
     }
 
-    for (auto& trigger : status.recently_completed_triggers) {
-      if (m_assigned_trigger_decisions.count(trigger)) {
+    for (auto& [trigger, error_flags] : status.recently_completed_triggers) {
+      if (m_assigned_trigger_decisions.count(trigger) &&
+          m_assigned_trigger_decisions[trigger]->connection_name == status.decision_destination) {
+        auto const& decision = m_assigned_trigger_decisions[trigger]->decision;
+        if (error_flags != 0) {
+          ers::error(TriggerRecordErrorFlagsSet(
+            ERS_HERE, get_name(), trigger.trigger_number, status.decision_destination, error_flags));
+          ++m_failed_decisions;
+        }
         ++m_completed_decisions;
+        for (const auto t : DFOTriggerCounter::unpack_types(decision.trigger_type)) {
+          get_trigger_counter(t).completed++; // NOLINT(runtime/increment_decrement)
+          get_trigger_counter(t).failed += (error_flags != 0);
+        }
         auto td_duration = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
                                                                                  m_decision_received_times[trigger]);
-        auto const& decision = m_assigned_trigger_decisions[trigger]->decision;
 
         opmon::TRCompleteInfo i;
         i.set_completion_time(td_duration.count());
         i.set_tr_number(decision.trigger_number);
         i.set_run_number(decision.run_number);
         i.set_trigger_type(decision.trigger_type);
+        i.set_error_flags(static_cast<uint32_t>(error_flags)); // NOLINT(build/unsigned)
         publish(std::move(i), {}, opmonlib::to_level(opmonlib::EntryOpMonLevel::kEventDriven));
       }
       m_statuses_for_trigger.erase(trigger);
@@ -611,6 +631,12 @@ DFOModule::receive_dataflow_status(const dfmessages::DataflowStatus& status)
       m_max_pending_decisions.store(m_assigned_trigger_decisions.size());
     }
   }
+
+  m_reallocated_decisions += triggers_to_reallocate.size();
+  for (auto& trigger : triggers_to_reallocate) {
+    receive_trigger_decision(trigger);
+  }
+
   // Notify will occur at the end of TD processing
   if (!m_processing_td.load()) {
     notify_trigger_if_needed();
@@ -660,7 +686,13 @@ DFOModule::find_slot(const dfmessages::TriggerDecision& decision)
   auto statuses_it = m_statuses_for_trigger.find({ decision.run_number, decision.trigger_number });
   if (statuses_it != m_statuses_for_trigger.end()) {
     for (const auto& [name, received_status] : statuses_it->second) {
-      candidates.emplace_back(received_status);
+      // Do not consider DF apps that are in error state for this trigger
+
+      TLOG_DEBUG(TLVL_WORK_STEPS) << "Candidate DF app: " << name << " for trigger_number " << decision.trigger_number
+                                  << " in error: " << received_status.in_error;
+      if (!received_status.in_error) {
+        candidates.emplace_back(received_status);
+      }
     }
   }
 
@@ -734,6 +766,24 @@ DFOModule::find_slot(const dfmessages::TriggerDecision& decision)
   return assignment;
 }
 
+std::optional<dfmessages::TriggerDecision>
+DFOModule::reallocate_trigger_decision(const dfmessages::TriggerId& trigger,
+                                       const std::shared_ptr<AssignedTriggerDecision>& assignment,
+                                       std::unique_lock<std::mutex>& lock)
+{
+  if (!lock.owns_lock()) {
+    throw std::runtime_error("reallocate_trigger_decision must be called with a unique_lock that owns the lock");
+  }
+  if (assignment->decision.trigger_timestamp == dfmessages::TypeDefaults::s_invalid_timestamp) {
+    ers::error(LostTriggerDecision(ERS_HERE, get_name(), trigger.trigger_number, assignment->connection_name));
+    return std::nullopt;
+  }
+  ers::error(ReallocatingTrigger(ERS_HERE, get_name(), trigger.trigger_number, assignment->connection_name));
+  m_statuses_for_trigger.erase(trigger);
+  m_assigned_trigger_decisions.erase(trigger);
+  return assignment->decision;
+}
+
 void
 DFOModule::status_watchdog_proc(std::stop_token stoken)
 {
@@ -742,34 +792,35 @@ DFOModule::status_watchdog_proc(std::stop_token stoken)
     std::this_thread::sleep_for(m_status_watchdog_interval);
     std::vector<dfmessages::TriggerDecision> triggers_to_reallocate;
     {
-      std::lock_guard<std::mutex> guard(m_status_mutex);
+      std::unique_lock<std::mutex> guard(m_status_mutex);
       for (auto& [name, rstatus] : m_dataflow_statuses) {
         if (!rstatus->status_updated) {
           ers::error(StaleDataflowStatus(ERS_HERE, get_name(), name, m_dataflow_status_timeout.count()));
           if (m_reallocate_building_triggers_on_timeout) {
+            TLOG_DEBUG(TLVL_WORK_STEPS) << get_name() << ": Reallocating triggers_building for stale DF app " << name;
             for (auto& trigger : rstatus->status.triggers_building) {
-              if (m_assigned_trigger_decisions[trigger]->decision.trigger_timestamp ==
-                  dfmessages::TypeDefaults::s_invalid_timestamp) {
+              if (m_assigned_trigger_decisions.count(trigger) == 0) {
                 ers::error(LostTriggerDecision(ERS_HERE, get_name(), trigger.trigger_number, name));
                 continue;
               }
-              ers::error(ReallocatingTrigger(ERS_HERE, get_name(), trigger.trigger_number, name));
-              triggers_to_reallocate.push_back(m_assigned_trigger_decisions[trigger]->decision);
-              m_statuses_for_trigger.erase(trigger);
-              m_assigned_trigger_decisions.erase(trigger);
+              auto decision = reallocate_trigger_decision(trigger, m_assigned_trigger_decisions[trigger], guard);
+              if (decision) {
+                triggers_to_reallocate.push_back(*decision);
+              }
             }
           }
           if (m_reallocate_writing_triggers_on_timeout) {
+            TLOG_DEBUG(TLVL_WORK_STEPS) << get_name() << ": Reallocating triggers_writing for stale DF app " << name;
             for (auto& trigger : rstatus->status.triggers_writing) {
-              if (m_assigned_trigger_decisions[trigger]->decision.trigger_timestamp ==
-                  dfmessages::TypeDefaults::s_invalid_timestamp) {
+
+              if (m_assigned_trigger_decisions.count(trigger) == 0) {
                 ers::error(LostTriggerDecision(ERS_HERE, get_name(), trigger.trigger_number, name));
                 continue;
               }
-              ers::error(ReallocatingTrigger(ERS_HERE, get_name(), trigger.trigger_number, name));
-              triggers_to_reallocate.push_back(m_assigned_trigger_decisions[trigger]->decision);
-              m_statuses_for_trigger.erase(trigger);
-              m_assigned_trigger_decisions.erase(trigger);
+              auto decision = reallocate_trigger_decision(trigger, m_assigned_trigger_decisions[trigger], guard);
+              if (decision) {
+                triggers_to_reallocate.push_back(*decision);
+              }
             }
           }
         }

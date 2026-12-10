@@ -90,6 +90,7 @@ private:
   void do_start(const CommandData_t&);
   void do_stop(const CommandData_t&);
   void do_scrap(const CommandData_t&);
+  void do_clear_df_errors(const CommandData_t&);
 
   // Callback
   void receive_status_request(const dfmessages::DataflowStatusRequest&);
@@ -129,6 +130,7 @@ private:
   struct TriggerStatus
   {
     std::chrono::steady_clock::time_point decision_received;
+    uint16_t error_flags{ 0 }; // NOLINT(build/unsigned)
     dfmessages::sequence_number_t max_sequence_number{ 0 };
     dfmessages::sequence_number_t sequences_built{ 0 };
     dfmessages::sequence_number_t sequences_written{ 0 };

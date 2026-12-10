@@ -22,6 +22,7 @@ struct DFOTriggerCounter
 {
   std::atomic<uint64_t> received{ 0 };  // NOLINT
   std::atomic<uint64_t> completed{ 0 }; // NOLINT
+  std::atomic<uint64_t> failed{ 0 };    // NOLINT
 
   static std::set<trgdataformats::TriggerCandidateData::Type> unpack_types(
     decltype(dfmessages::TriggerDecision::trigger_type) t)

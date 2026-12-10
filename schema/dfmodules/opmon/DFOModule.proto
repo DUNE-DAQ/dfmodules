@@ -15,6 +15,7 @@ message DFOInfo {
   uint64 decisions_received = 21;
   uint64 decisions_sent = 22;
   uint64 decisions_completed = 23;
+  uint64 decisions_failed = 24; // Decisions that completed with error_flags set
 
   // time management of the decision thread
   uint64 waiting_for_decision = 30 ; // Time spent waiting on Trigger Decisions, in microseconds
@@ -30,6 +31,7 @@ message TriggerInfo {
 
   uint64 received = 1;
   uint64 completed = 2;
+  uint64 failed = 3;
 }
 
 // An info of these type is generated every time a TR is completed
@@ -39,4 +41,5 @@ message TRCompleteInfo {
   uint64 tr_number = 5;
   uint64 run_number = 6;
   uint64 trigger_type = 7;
+  uint32 error_flags = 8;
 }

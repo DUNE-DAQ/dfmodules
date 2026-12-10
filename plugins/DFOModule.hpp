@@ -90,6 +90,22 @@ ERS_DECLARE_ISSUE_BASE(dfmodules,
                        ((uint32_t)trigger_number)((std::string)app)((size_t)used_slots)) // NOLINT(build/unsigned)
 
 ERS_DECLARE_ISSUE_BASE(dfmodules,
+                       DataflowStatusInError,
+                       appfwk::GeneralDAQModuleIssue,
+                       "DataflowStatus reports error condition for " << app,
+                       ((std::string)name),
+                       ((std::string)app))
+
+ERS_DECLARE_ISSUE_BASE(dfmodules,
+                       TriggerRecordErrorFlagsSet,
+                       appfwk::GeneralDAQModuleIssue,
+                       "DataflowStatus completion for trigger " << trigger_number << " from " << app
+                                                                << " reports error flags: " << std::hex << std::showbase
+                                                                << error_flags,
+                       ((std::string)name),
+                       ((uint32_t)trigger_number)((std::string)app)((uint16_t)error_flags)) // NOLINT(build/unsigned)
+
+ERS_DECLARE_ISSUE_BASE(dfmodules,
                        StaleDataflowStatus,
                        appfwk::GeneralDAQModuleIssue,
                        "No DataflowStatus received from " << app << " for " << timeout << " ms",
@@ -167,6 +183,10 @@ private:
                           std::shared_ptr<AssignedTriggerDecision>& assignment);
   // Dataflow application selection algorithm. The caller must hold m_status_mutex
   std::shared_ptr<AssignedTriggerDecision> find_slot(const dfmessages::TriggerDecision& decision);
+  std::optional<dfmessages::TriggerDecision> reallocate_trigger_decision(
+    const dfmessages::TriggerId& trigger,
+    const std::shared_ptr<AssignedTriggerDecision>& assignment,
+    std::unique_lock<std::mutex>& lock);
 
   // Coordination
 
@@ -201,6 +221,7 @@ private:
   std::atomic<uint64_t> m_sent_decisions{ 0 };        // NOLINT (build/unsigned)
   std::atomic<uint64_t> m_received_decisions{ 0 };    // NOLINT (build/unsigned)
   std::atomic<uint64_t> m_completed_decisions{ 0 };   // NOLINT(build/unsigned)
+  std::atomic<uint64_t> m_failed_decisions{ 0 };      // NOLINT(build/unsigned)
   std::atomic<uint64_t> m_waiting_for_decision{ 0 };  // NOLINT (build/unsigned)
   std::atomic<uint64_t> m_deciding_destination{ 0 };  // NOLINT (build/unsigned)
   std::atomic<uint64_t> m_forwarding_decision{ 0 };   // NOLINT (build/unsigned)
