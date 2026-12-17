@@ -207,9 +207,9 @@ BOOST_AUTO_TEST_CASE(Commands)
 
   TLOG() << "Retrieving metrics from opmon";
   auto metric = get_opmon_info();
-  BOOST_REQUIRE_EQUAL(metric.tokens_received(), 0);
-  BOOST_REQUIRE_EQUAL(metric.trb_completions_received(), 0);
   BOOST_REQUIRE_EQUAL(metric.decisions_received(), 0);
+  BOOST_REQUIRE_EQUAL(metric.trb_completions_received(), 0);
+  BOOST_REQUIRE_EQUAL(metric.tokens_received(), 0);
   BOOST_REQUIRE_EQUAL(metric.requests_received(), 0);
   BOOST_REQUIRE(metric.status_messages_sent() >= 1);
   BOOST_REQUIRE_EQUAL(metric.decisions_sent(), 0);
@@ -364,6 +364,62 @@ BOOST_AUTO_TEST_CASE(DataFlow)
   TLOG() << "Test case DataFlow END";
 }
 
+BOOST_AUTO_TEST_CASE(LateDuplicateDecision)
+{
+  // A slower DFO's TriggerDecision can arrive after the record was written; it must not be built again
+  TLOG() << "Test case LateDuplicateDecision BEGIN";
+  auto dfs = appfwk::make_module("DataflowStatusModule", "test");
+  opmgr.register_node("dfs", dfs);
+  dfs->init(cfgMgr);
+
+  appfwk::DAQModule::CommandData_t null_data;
+  appfwk::DAQModule::CommandData_t start_data;
+  start_data.emplace("run", 1);
+
+  auto iom = iomanager::IOManager::get();
+  ConnectionFixture::reset();
+  auto dfs_recv = iom->get_receiver<dfmessages::DataflowStatus>("df_status");
+  dfs_recv->add_callback(ConnectionFixture::receive_dataflow_status);
+  auto dec_recv = iom->get_receiver<dfmessages::TriggerDecision>("trigdec_trb");
+  dec_recv->add_callback(ConnectionFixture::receive_trigger_decision);
+
+  dfs->execute_command("conf", null_data);
+  dfs->execute_command("start", start_data);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  ConnectionFixture::send_trigdec(5);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  ConnectionFixture::send_trb_completion(5);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  ConnectionFixture::send_token(5);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  BOOST_REQUIRE_EQUAL(ConnectionFixture::s_received_decisions.size(), 1);
+  BOOST_REQUIRE(ConnectionFixture::s_received_statuses.back().recently_completed_triggers.count({ 1, 5 }) == 1);
+
+  // Note: Counters are reset by calling get_opmon_info!
+  auto metric = get_opmon_info();
+  BOOST_REQUIRE_EQUAL(metric.decisions_sent(), 1);
+  BOOST_REQUIRE_EQUAL(metric.tokens_received(), 1);
+
+  // The TriggerDecision for trigger 5 from a slower DFO
+  ConnectionFixture::send_trigdec(5);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  metric = get_opmon_info();
+  BOOST_CHECK_EQUAL(metric.duplicate_decisions_received(), 1);
+  BOOST_CHECK_EQUAL(metric.decisions_sent(), 0);
+  BOOST_CHECK_EQUAL(ConnectionFixture::s_received_decisions.size(), 1);
+  BOOST_CHECK(ConnectionFixture::s_received_statuses.back().triggers_building.count({ 1, 5 }) == 0);
+
+  dfs->execute_command("stop", null_data);
+  dfs->execute_command("scrap", null_data);
+
+  dec_recv->remove_callback();
+  dfs_recv->remove_callback();
+  TLOG() << "Test case LateDuplicateDecision END";
+}
+
 BOOST_AUTO_TEST_CASE(Requests)
 {
   TLOG() << "Test case Requests BEGIN";
@@ -484,7 +540,7 @@ BOOST_AUTO_TEST_CASE(OutOfOrder)
 
   metric = get_opmon_info();
   BOOST_REQUIRE_EQUAL(metric.trb_completions_received(), 0);
-  BOOST_REQUIRE_EQUAL(metric.unexpected_trb_completions_received(), 1);
+  BOOST_REQUIRE_EQUAL(metric.pending_trb_completion_timeouts(), 1);
 
   ConnectionFixture::send_token(1);
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -493,8 +549,8 @@ BOOST_AUTO_TEST_CASE(OutOfOrder)
   BOOST_REQUIRE_EQUAL(metric.trb_completions_received(), 0);
   BOOST_REQUIRE_EQUAL(metric.tokens_received(), 0);
 
-  BOOST_REQUIRE_EQUAL(metric.unexpected_trb_completions_received(), 0);
-  BOOST_REQUIRE_EQUAL(metric.unexpected_tokens_received(), 1);
+  BOOST_REQUIRE_EQUAL(metric.pending_trb_completion_timeouts(), 0);
+  BOOST_REQUIRE_EQUAL(metric.pending_trigger_decision_token_timeouts(), 1);
 
   ConnectionFixture::send_trigdec(1);
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -512,8 +568,8 @@ BOOST_AUTO_TEST_CASE(OutOfOrder)
   BOOST_REQUIRE_EQUAL(metric.decisions_sent(), 1);
   BOOST_REQUIRE_EQUAL(metric.trb_completions_received(), 0);
   BOOST_REQUIRE_EQUAL(metric.tokens_received(), 0);
-  BOOST_REQUIRE_EQUAL(metric.unexpected_trb_completions_received(), 0);
-  BOOST_REQUIRE_EQUAL(metric.unexpected_tokens_received(), 0);
+  BOOST_REQUIRE_EQUAL(metric.pending_trb_completion_timeouts(), 0);
+  BOOST_REQUIRE_EQUAL(metric.pending_trigger_decision_token_timeouts(), 0);
 
   ConnectionFixture::send_trigdec(1);
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -533,8 +589,8 @@ BOOST_AUTO_TEST_CASE(OutOfOrder)
   BOOST_REQUIRE_EQUAL(metric.tokens_received(), 0);
 
   BOOST_REQUIRE_EQUAL(metric.duplicate_decisions_received(), 1);
-  BOOST_REQUIRE_EQUAL(metric.unexpected_trb_completions_received(), 0);
-  BOOST_REQUIRE_EQUAL(metric.unexpected_tokens_received(), 0);
+  BOOST_REQUIRE_EQUAL(metric.pending_trb_completion_timeouts(), 0);
+  BOOST_REQUIRE_EQUAL(metric.pending_trigger_decision_token_timeouts(), 0);
 
   ConnectionFixture::send_token(1);
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -554,9 +610,8 @@ BOOST_AUTO_TEST_CASE(OutOfOrder)
   BOOST_REQUIRE_EQUAL(metric.tokens_received(), 1);
 
   BOOST_REQUIRE_EQUAL(metric.duplicate_decisions_received(), 0);
-  BOOST_REQUIRE_EQUAL(metric.unexpected_trb_completions_received(), 0);
-  BOOST_REQUIRE_EQUAL(metric.unexpected_tokens_received(), 0);
-  BOOST_REQUIRE_EQUAL(metric.early_tokens_received(), 1);
+  BOOST_REQUIRE_EQUAL(metric.pending_trb_completion_timeouts(), 0);
+  BOOST_REQUIRE_EQUAL(metric.pending_trigger_decision_token_timeouts(), 1);
 
   ConnectionFixture::send_trb_completion(1);
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -576,9 +631,8 @@ BOOST_AUTO_TEST_CASE(OutOfOrder)
   BOOST_REQUIRE_EQUAL(metric.tokens_received(), 0);
 
   BOOST_REQUIRE_EQUAL(metric.duplicate_decisions_received(), 0);
-  BOOST_REQUIRE_EQUAL(metric.unexpected_trb_completions_received(), 1);
-  BOOST_REQUIRE_EQUAL(metric.unexpected_tokens_received(), 0);
-  BOOST_REQUIRE_EQUAL(metric.early_tokens_received(), 0);
+  BOOST_REQUIRE_EQUAL(metric.pending_trb_completion_timeouts(), 1);
+  BOOST_REQUIRE_EQUAL(metric.pending_trigger_decision_token_timeouts(), 0);
 
   dfs->execute_command("stop", null_data);
   dfs->execute_command("scrap", null_data);
@@ -847,10 +901,10 @@ BOOST_AUTO_TEST_CASE(MultipleSequences)
   ConnectionFixture::send_trb_completion(100, 0, 2);
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
 
-  // Should still be building, waiting for all sequences to complete
+  // Should now be both building and writing, since at least one sequence has been completed
   BOOST_REQUIRE(ConnectionFixture::s_received_statuses.back().triggers_building.size() == 1);
   BOOST_REQUIRE(ConnectionFixture::s_received_statuses.back().triggers_building.count({ 1, 100 }) == 1);
-  BOOST_REQUIRE(ConnectionFixture::s_received_statuses.back().triggers_writing.size() == 0);
+  BOOST_REQUIRE(ConnectionFixture::s_received_statuses.back().triggers_writing.size() == 1);
   BOOST_REQUIRE(ConnectionFixture::s_received_statuses.back().recently_completed_triggers.size() == 0);
   BOOST_REQUIRE(ConnectionFixture::s_received_statuses.back().trigger_records_processed == 0);
 
@@ -865,7 +919,7 @@ BOOST_AUTO_TEST_CASE(MultipleSequences)
   // Still building, waiting for sequence 2
   BOOST_REQUIRE(ConnectionFixture::s_received_statuses.back().triggers_building.size() == 1);
   BOOST_REQUIRE(ConnectionFixture::s_received_statuses.back().triggers_building.count({ 1, 100 }) == 1);
-  BOOST_REQUIRE(ConnectionFixture::s_received_statuses.back().triggers_writing.size() == 0);
+  BOOST_REQUIRE(ConnectionFixture::s_received_statuses.back().triggers_writing.size() == 1);
   BOOST_REQUIRE(ConnectionFixture::s_received_statuses.back().recently_completed_triggers.size() == 0);
   BOOST_REQUIRE(ConnectionFixture::s_received_statuses.back().trigger_records_processed == 0);
 

@@ -60,7 +60,8 @@ required_logfile_problems = {
         r"There are \d+ bytes free, and the required minimum is \d+ bytes based on a safety factor of \d+ times the trigger record size",
     ],
     "mlt": [r"Trigger is inhibited in run \d+"],
-    "dfo": [r"TriggerDecision \d+ didn't complete within timeout in run \d+"],
+    # TODO: Eric Flumerfelt <eflumerf@github.com>, Nov-06-2026: Removing this message, see Issue https://github.com/DUNE-DAQ/dfmodules/issues/525
+    #"dfo": [r"TriggerDecision \d+ didn't complete within timeout in run \d+"],
 }
 ignored_logfile_problems = {
     "connectivity-service": [
@@ -102,7 +103,8 @@ utility_functions.set_rtcm_trigger_params(conf_dict, trigger_rate=trigger_rate,
                                           readout_window_backshift_ticks=0,
                                           readout_window_before_ticks=readout_window_time_before,
                                           readout_window_after_ticks=readout_window_time_after)
-conf_dict.trace_debug_levels = {"fast": {"DataWriterModule": 10, "DFOModule": [21,22,23,24]}}
+conf_dict.trace_debug_levels = {"fast": {"DataWriterModule": 10, "DFOModule": [21,22,23,24],
+                                         "DataflowStatusModule": [21,22,23]}}
 
 conf_dict.config_substitutions.append(
     data_classes.attribute_substitution(
@@ -116,7 +118,7 @@ conf_dict.config_substitutions.append(
 )
 conf_dict.config_substitutions.append(
     data_classes.attribute_substitution(
-        obj_class="DFOConf", updates={"busy_threshold": 1, "free_threshold": 0}
+        obj_class="DataflowStatusModuleConf", updates={"busy_threshold": 1, "free_threshold": 0}
     )
 )
 conf_dict.config_substitutions.append(
